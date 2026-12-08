@@ -29,17 +29,41 @@ function shortestAngleDeltaDeg(fromDeg: number, toDeg: number): number {
   return ((((toDeg - fromDeg) % 360) + 540) % 360) - 180;
 }
 
-function applyAzimuthMagneticDetent(rawDeg: number): number {
-  const delta = shortestAngleDeltaDeg(ISO_AZIMUTH_TARGET_DEG, rawDeg);
-  const absDelta = Math.abs(delta);
+function findNearestMagneticTarget(
+  deg: number,
+  targets: ReadonlyArray<number>
+): { target: number; delta: number; absDelta: number } {
+  let bestTarget = targets[0] ?? ISO_AZIMUTH_TARGET_DEG;
+  let bestDelta = shortestAngleDeltaDeg(bestTarget, deg);
+  let bestAbs = Math.abs(bestDelta);
+
+  for (let i = 1; i < targets.length; i++) {
+    const t = targets[i];
+    const d = shortestAngleDeltaDeg(t, deg);
+    const ad = Math.abs(d);
+    if (ad < bestAbs) {
+      bestTarget = t;
+      bestDelta = d;
+      bestAbs = ad;
+    }
+  }
+
+  return { target: bestTarget, delta: bestDelta, absDelta: bestAbs };
+}
+
+function applyAzimuthMagneticDetent(
+  rawDeg: number,
+  targets: ReadonlyArray<number>
+): number {
+  const { target, delta, absDelta } = findNearestMagneticTarget(rawDeg, targets);
   if (absDelta <= AZIMUTH_DRAG_MAGNET_DEG) {
-    return ISO_AZIMUTH_TARGET_DEG;
+    return target;
   }
   if (absDelta < AZIMUTH_SHOULDER_DEG) {
     const t =
       (absDelta - AZIMUTH_DRAG_MAGNET_DEG) /
       (AZIMUTH_SHOULDER_DEG - AZIMUTH_DRAG_MAGNET_DEG);
-    return ISO_AZIMUTH_TARGET_DEG + delta * t;
+    return target + delta * t;
   }
   return rawDeg;
 }
@@ -186,6 +210,11 @@ function bootstrap(): void {
       mode === 'rule' ? '判定：模式A(规则)' : '判定：模式B(NDC投影)';
   };
 
+  const getMagneticTargets = (): number[] =>
+    currentLevel.magneticAzimuths && currentLevel.magneticAzimuths.length > 0
+      ? currentLevel.magneticAzimuths
+      : [ISO_AZIMUTH_TARGET_DEG];
+
   const syncExpOrbitHud = (): void => {
     expOrbitLabel.textContent = experimentalOrbitEnabled
       ? '水平单轴旋转视角 (实验)：开'
@@ -196,11 +225,10 @@ function bootstrap(): void {
 
     const az = sceneManager.getOrthoAzimuthDeg();
     azimuthSlider.value = String(az);
-    const isSnapped =
-      Math.abs(shortestAngleDeltaDeg(az, ISO_AZIMUTH_TARGET_DEG)) < 0.05;
-    azimuthValue.textContent = isSnapped
-      ? '45° (已磁吸)'
-      : `${az.toFixed(1).replace(/\.0$/, '')}°`;
+    const nearest = findNearestMagneticTarget(az, getMagneticTargets());
+    const formatted = Number(az.toFixed(2)).toString();
+    azimuthValue.textContent =
+      nearest.absDelta < 0.05 ? `${formatted}° (已磁吸)` : `${formatted}°`;
     updateCameraHint();
   };
 
@@ -349,6 +377,16 @@ function bootstrap(): void {
       currentLevel.orthoFrustumHeight ?? 11
     );
     sceneManager.resetIsometricCamera();
+
+    experimentalOrbitEnabled = Boolean(currentLevel.enableHorizontalOrbit);
+    if (experimentalOrbitEnabled) {
+      sceneManager.setCameraMode('orthographic');
+      illusionDetector.setMode('projection');
+    } else {
+      illusionDetector.setMode('rule');
+    }
+    syncCameraHud(sceneManager.getCameraMode());
+    syncDetectorHud(illusionDetector.getMode());
     syncExpOrbitHud();
 
     builtLevel = levelBuilder.build(
@@ -466,16 +504,19 @@ function bootstrap(): void {
 
   azimuthSlider.addEventListener('input', () => {
     azimuthSnapTargetDeg = null;
-    applyOrthoAzimuth(applyAzimuthMagneticDetent(Number(azimuthSlider.value)));
+    applyOrthoAzimuth(
+      applyAzimuthMagneticDetent(
+        Number(azimuthSlider.value),
+        getMagneticTargets()
+      )
+    );
   });
 
   azimuthSlider.addEventListener('change', () => {
     const az = sceneManager.getOrthoAzimuthDeg();
-    if (
-      Math.abs(shortestAngleDeltaDeg(az, ISO_AZIMUTH_TARGET_DEG)) <=
-      AZIMUTH_RELEASE_SNAP_DEG
-    ) {
-      azimuthSnapTargetDeg = ISO_AZIMUTH_TARGET_DEG;
+    const nearest = findNearestMagneticTarget(az, getMagneticTargets());
+    if (nearest.absDelta <= AZIMUTH_RELEASE_SNAP_DEG) {
+      azimuthSnapTargetDeg = nearest.target;
     }
   });
 
@@ -599,7 +640,12 @@ function bootstrap(): void {
           dragState.rawAzimuthDeg =
             (dragState.rawAzimuthDeg ?? sceneManager.getOrthoAzimuthDeg()) -
             dx * ORBIT_DEG_PER_PIXEL;
-          applyOrthoAzimuth(applyAzimuthMagneticDetent(dragState.rawAzimuthDeg));
+          applyOrthoAzimuth(
+            applyAzimuthMagneticDetent(
+              dragState.rawAzimuthDeg,
+              getMagneticTargets()
+            )
+          );
           domElem.style.cursor = 'ew-resize';
         }
         dragState.lastX = event.clientX;
@@ -665,11 +711,9 @@ function bootstrap(): void {
           if (hitMesh) tryWalkToMesh(hitMesh);
         } else {
           const az = sceneManager.getOrthoAzimuthDeg();
-          if (
-            Math.abs(shortestAngleDeltaDeg(az, ISO_AZIMUTH_TARGET_DEG)) <=
-            AZIMUTH_RELEASE_SNAP_DEG
-          ) {
-            azimuthSnapTargetDeg = ISO_AZIMUTH_TARGET_DEG;
+          const nearest = findNearestMagneticTarget(az, getMagneticTargets());
+          if (nearest.absDelta <= AZIMUTH_RELEASE_SNAP_DEG) {
+            azimuthSnapTargetDeg = nearest.target;
           }
         }
         return;

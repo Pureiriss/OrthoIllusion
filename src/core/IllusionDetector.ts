@@ -110,16 +110,24 @@ export class IllusionDetector {
   }
 
   /**
-   * 模式 A：标准规则触发（仅在标准 45° 等轴测方位角下生效）
+   * 模式 A：标准规则触发（校验机关角度与对应规则要求的相机方位角）
    */
   public detectByRules(graph: GraphManager): IllusionEdgeLink[] {
-    if (this.orthoCamera && !this.isCameraAtStandardIsometric()) {
-      return [];
-    }
+    const currentAzimuth = this.orthoCamera
+      ? this.getCameraAzimuthDeg()
+      : STANDARD_ISO_AZIMUTH_DEG;
 
     const links: IllusionEdgeLink[] = [];
 
     for (const rule of this.rules) {
+      const requiredAzimuth = rule.cameraAzimuthDeg ?? STANDARD_ISO_AZIMUTH_DEG;
+      const azDiff = Math.abs(
+        ((((currentAzimuth - requiredAzimuth) % 360) + 540) % 360) - 180
+      );
+      if (azDiff > RULE_AZIMUTH_TOLERANCE_DEG) {
+        continue;
+      }
+
       if (!graph.isMechanismSettled(rule.mechanismId)) {
         continue;
       }
@@ -147,16 +155,12 @@ export class IllusionDetector {
     return links;
   }
 
-  private isCameraAtStandardIsometric(): boolean {
-    if (!this.orthoCamera) return true;
+  private getCameraAzimuthDeg(): number {
+    if (!this.orthoCamera) return STANDARD_ISO_AZIMUTH_DEG;
     this.orthoCamera.getWorldDirection(this.scratchDir);
-    // 相机指向目标的方向为 (-x, -y, -z)，故从目标指向相机为 -scratchDir
     const vx = -this.scratchDir.x;
     const vz = -this.scratchDir.z;
-    const azimuthDeg =
-      ((THREE.MathUtils.radToDeg(Math.atan2(vx, vz)) % 360) + 360) % 360;
-    const delta = Math.abs(azimuthDeg - STANDARD_ISO_AZIMUTH_DEG);
-    return delta <= RULE_AZIMUTH_TOLERANCE_DEG;
+    return ((THREE.MathUtils.radToDeg(Math.atan2(vx, vz)) % 360) + 360) % 360;
   }
 
   /**

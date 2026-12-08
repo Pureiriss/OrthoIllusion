@@ -77,7 +77,17 @@ export class SceneManager {
     this.orthoTarget.set(target.x, target.y, target.z);
     this.orthoFrustumHeight = frustumHeight;
 
-    this.controls.target.set(target.x + 1.5, target.y + 1.0, target.z + 0.5);
+    const perspCenter = new THREE.Vector3(
+      target.x + 1.5,
+      target.y + 1.0,
+      target.z + 0.5
+    );
+    this.controls.target.copy(perspCenter);
+    this.perspCamera.position.set(
+      perspCenter.x + frustumHeight * 0.9,
+      perspCenter.y + frustumHeight * 0.78,
+      perspCenter.z + frustumHeight * 1.05
+    );
     this.controls.update();
 
     this.updateOrthoFrustum();

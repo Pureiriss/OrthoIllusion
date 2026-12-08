@@ -1,13 +1,15 @@
 {
   "id": "level2-double-elevation",
-  "name": "第 2 关 · 高低差错位阶梯",
-  "description": "进阶关卡：两级跨高度视觉错位（y=0 → y=2 → y=4），支持水平旋转视角实时 NDC 判定",
-  "hint": "依次旋转“低台石桥”与“高台石桥”对齐视觉通路；也可开启右侧“水平旋转实验”体验模式 B 实时投影判定",
-  "completionText": "恭喜通关第 2 关！您已跨越两重高低差错位空间，可切换透视视角俯瞰完整三维构造。",
-  "cameraTarget": { "x": 1.6, "y": 0.4, "z": 0.8 },
-  "orthoFrustumHeight": 13,
+  "name": "第 2 关 · 变角错位阶梯",
+  "description": "进阶关卡：低台石桥在 45° 对齐（y=0→y=2），高台石桥需水平旋转视角至 81.9° 才能精确对齐（y=2→y=7）",
+  "hint": "① 45° 视角下旋转“低台石桥”走上中台；② 旋转“高台石桥”后，水平拖动视角（或滑块）至 ~81.9° 磁吸对齐顶台，再点击终点！",
+  "completionText": "恭喜通关第 2 关！您已掌握“双视角方位角”光学错位解谜（45° 与 81.9°），可切换透视视角俯瞰完整三维构造。",
+  "enableHorizontalOrbit": true,
+  "magneticAzimuths": [45, 81.87],
+  "cameraTarget": { "x": 4.5, "y": 2.4, "z": 2.5 },
+  "orthoFrustumHeight": 14,
   "start": { "x": -3, "y": 0, "z": 2 },
-  "goal": { "x": 12, "y": 4, "z": 5 },
+  "goal": { "x": 17, "y": 7, "z": 4 },
   "blocks": [
     { "x": -3, "y": 0, "z": 2, "kind": "start", "walkable": true },
     { "x": -2, "y": 0, "z": 2, "kind": "normal", "walkable": true },
@@ -17,9 +19,9 @@
     { "x": 5, "y": 2, "z": 3, "kind": "normal", "walkable": true },
     { "x": 5, "y": 2, "z": 2, "kind": "normal", "walkable": true },
 
-    { "x": 11, "y": 4, "z": 4, "kind": "normal", "walkable": true },
-    { "x": 12, "y": 4, "z": 4, "kind": "normal", "walkable": true },
-    { "x": 12, "y": 4, "z": 5, "kind": "goal", "walkable": true }
+    { "x": 16, "y": 7, "z": 3, "kind": "normal", "walkable": true },
+    { "x": 17, "y": 7, "z": 3, "kind": "normal", "walkable": true },
+    { "x": 17, "y": 7, "z": 4, "kind": "goal", "walkable": true }
   ],
   "mechanisms": [
     {
@@ -67,14 +69,16 @@
       "mechanismId": "bridge-high",
       "targetAngleDeg": 90,
       "fromNodeId": "bridge-high:0,0,1",
-      "toNodeId": "11,4,4"
+      "toNodeId": "16,7,3",
+      "cameraAzimuthDeg": 81.87
     },
     {
       "id": "high-to-top-270",
       "mechanismId": "bridge-high",
       "targetAngleDeg": 270,
       "fromNodeId": "bridge-high:0,0,-1",
-      "toNodeId": "11,4,4"
+      "toNodeId": "16,7,3",
+      "cameraAzimuthDeg": 81.87
     }
   ]
 }

@@ -50,6 +50,7 @@ export interface IllusionRuleDef {
   targetAngleDeg: number;
   fromNodeId: string;
   toNodeId: string;
+  cameraAzimuthDeg?: number;
 }
 
 /**
@@ -61,6 +62,8 @@ export interface LevelData {
   description?: string;
   hint?: string;
   completionText?: string;
+  enableHorizontalOrbit?: boolean;
+  magneticAzimuths?: number[];
   cameraTarget?: Vec3;
   orthoFrustumHeight?: number;
   start: GridCoord;
