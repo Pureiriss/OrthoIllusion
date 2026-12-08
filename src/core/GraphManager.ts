@@ -339,7 +339,11 @@ export class GraphManager {
   /**
    * 标准 BFS 寻路：返回包含起点和终点的 PathStep 序列；不可达时返回 null。
    */
-  public findPath(startId: string, targetId: string): PathStep[] | null {
+  public findPath(
+    startId: string,
+    targetId: string,
+    allowIllusionEdges = true
+  ): PathStep[] | null {
     const startNode = this.nodes.get(startId);
     const targetNode = this.nodes.get(targetId);
     if (
@@ -369,10 +373,14 @@ export class GraphManager {
       const neighborGroups: Array<{
         ids: Set<string> | undefined;
         type: EdgeType;
-      }> = [
-        { ids: this.physicalEdges.get(currentId), type: 'physical' },
-        { ids: this.illusionEdges.get(currentId), type: 'illusion' },
-      ];
+      }> = [{ ids: this.physicalEdges.get(currentId), type: 'physical' }];
+
+      if (allowIllusionEdges) {
+        neighborGroups.push({
+          ids: this.illusionEdges.get(currentId),
+          type: 'illusion',
+        });
+      }
 
       for (const group of neighborGroups) {
         if (!group.ids) continue;

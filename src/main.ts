@@ -473,8 +473,16 @@ function bootstrap(): void {
     if (!targetNode || !graphManager.isNodeSettled(targetNode)) return;
 
     const originId = characterController.getNavigationOriginNodeId();
-    const path = graphManager.findPath(originId, targetNode.id);
-    if (!path || path.length === 0) return;
+    const allowIllusion = sceneManager.getCameraMode() === 'orthographic';
+    const path = graphManager.findPath(originId, targetNode.id, allowIllusion);
+    if (!path || path.length === 0) {
+      if (!allowIllusion && graphManager.findPath(originId, targetNode.id, true)) {
+        updateStatusBanner(
+          '透视调试视角下空间未对齐，请切回“正交游玩视角”跨越错位通道'
+        );
+      }
+      return;
+    }
 
     hasReachedGoal = false;
     hideGoalBanner();
