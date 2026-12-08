@@ -1,38 +1,52 @@
 {
-  "id": "phase1-platform",
-  "name": "Phase 1 · 5x5 基础测试平台",
-  "description": "用于验证等轴测正交相机与透视上帝视角切换的基础 5x5 整数网格平台",
-  "start": { "x": 0, "y": 0, "z": 0 },
-  "goal": { "x": 2, "y": 0, "z": 2 },
+  "id": "level1-bridge-illusion",
+  "name": "第 1 关 · 旋转桥梁错位",
+  "description": "教学关卡：旋转中央石桥与高台视觉对齐，跨越物理断开的 3D 空间",
+  "hint": "拖拽蓝色石桥或点击“旋转石桥”，使其旋转 90° 与高台对齐，再点击终点圆环",
+  "completionText": "恭喜通关第 1 关！可切换“自由透视上帝视角”观察角色跨越的 3D 断层。",
+  "cameraTarget": { "x": 0, "y": 0, "z": 0 },
+  "orthoFrustumHeight": 11,
+  "start": { "x": -2, "y": 0, "z": 0 },
+  "goal": { "x": 8, "y": 3, "z": 1 },
   "blocks": [
-    { "x": -2, "y": 0, "z": -2, "kind": "normal", "walkable": true },
-    { "x": -1, "y": 0, "z": -2, "kind": "normal", "walkable": true },
-    { "x": 0, "y": 0, "z": -2, "kind": "normal", "walkable": true },
-    { "x": 1, "y": 0, "z": -2, "kind": "normal", "walkable": true },
-    { "x": 2, "y": 0, "z": -2, "kind": "normal", "walkable": true },
-
-    { "x": -2, "y": 0, "z": -1, "kind": "normal", "walkable": true },
-    { "x": -1, "y": 0, "z": -1, "kind": "normal", "walkable": true },
-    { "x": 0, "y": 0, "z": -1, "kind": "normal", "walkable": true },
-    { "x": 1, "y": 0, "z": -1, "kind": "normal", "walkable": true },
-    { "x": 2, "y": 0, "z": -1, "kind": "normal", "walkable": true },
-
-    { "x": -2, "y": 0, "z": 0, "kind": "normal", "walkable": true },
-    { "x": -1, "y": 0, "z": 0, "kind": "normal", "walkable": true },
-    { "x": 0, "y": 0, "z": 0, "kind": "start", "walkable": true },
-    { "x": 1, "y": 0, "z": 0, "kind": "normal", "walkable": true },
-    { "x": 2, "y": 0, "z": 0, "kind": "normal", "walkable": true },
-
     { "x": -2, "y": 0, "z": 1, "kind": "normal", "walkable": true },
-    { "x": -1, "y": 0, "z": 1, "kind": "normal", "walkable": true },
-    { "x": 0, "y": 0, "z": 1, "kind": "normal", "walkable": true },
-    { "x": 1, "y": 0, "z": 1, "kind": "normal", "walkable": true },
-    { "x": 2, "y": 0, "z": 1, "kind": "normal", "walkable": true },
+    { "x": -2, "y": 0, "z": 0, "kind": "start", "walkable": true },
+    { "x": -1, "y": 0, "z": 0, "kind": "normal", "walkable": true },
+    { "x": 0, "y": 0, "z": 0, "kind": "normal", "walkable": true },
 
-    { "x": -2, "y": 0, "z": 2, "kind": "normal", "walkable": true },
-    { "x": -1, "y": 0, "z": 2, "kind": "normal", "walkable": true },
-    { "x": 0, "y": 0, "z": 2, "kind": "normal", "walkable": true },
-    { "x": 1, "y": 0, "z": 2, "kind": "normal", "walkable": true },
-    { "x": 2, "y": 0, "z": 2, "kind": "goal", "walkable": true }
+    { "x": 7, "y": 3, "z": 3, "kind": "normal", "walkable": true },
+    { "x": 8, "y": 3, "z": 3, "kind": "normal", "walkable": true },
+    { "x": 8, "y": 3, "z": 2, "kind": "normal", "walkable": true },
+    { "x": 8, "y": 3, "z": 1, "kind": "goal", "walkable": true }
+  ],
+  "mechanisms": [
+    {
+      "id": "bridge-1",
+      "name": "旋转石桥",
+      "pivot": { "x": 2, "y": 0, "z": 0 },
+      "axis": "y",
+      "initialAngleDeg": 0,
+      "blocks": [
+        { "x": 0, "y": 0, "z": -1, "kind": "normal", "walkable": true },
+        { "x": 0, "y": 0, "z": 0, "kind": "normal", "walkable": true },
+        { "x": 0, "y": 0, "z": 1, "kind": "normal", "walkable": true }
+      ]
+    }
+  ],
+  "illusionRules": [
+    {
+      "id": "bridge-to-high-90",
+      "mechanismId": "bridge-1",
+      "targetAngleDeg": 90,
+      "fromNodeId": "bridge-1:0,0,1",
+      "toNodeId": "7,3,3"
+    },
+    {
+      "id": "bridge-to-high-270",
+      "mechanismId": "bridge-1",
+      "targetAngleDeg": 270,
+      "fromNodeId": "bridge-1:0,0,-1",
+      "toNodeId": "7,3,3"
+    }
   ]
 }

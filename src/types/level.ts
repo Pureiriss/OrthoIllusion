@@ -26,15 +26,30 @@ export interface BlockDef extends GridCoord {
   color?: string;
 }
 
+export type RotationAxis = 'x' | 'y' | 'z';
+
 /**
- * 预留：可旋转机关定义（Phase 3 使用）
+ * 可旋转机关定义
+ * blocks 中的坐标为相对于 pivot 的整数局部偏移。
  */
 export interface MechanismDef {
   id: string;
+  name?: string;
   pivot: GridCoord;
-  axis: 'x' | 'y' | 'z';
+  axis: RotationAxis;
   blocks: BlockDef[];
   initialAngleDeg?: number;
+}
+
+/**
+ * 模式 A（标准规则）：当机关旋转到指定角度时触发的视觉错位边
+ */
+export interface IllusionRuleDef {
+  id?: string;
+  mechanismId: string;
+  targetAngleDeg: number;
+  fromNodeId: string;
+  toNodeId: string;
 }
 
 /**
@@ -44,10 +59,15 @@ export interface LevelData {
   id: string;
   name: string;
   description?: string;
+  hint?: string;
+  completionText?: string;
+  cameraTarget?: Vec3;
+  orthoFrustumHeight?: number;
   start: GridCoord;
   goal?: GridCoord;
   blocks: BlockDef[];
   mechanisms?: MechanismDef[];
+  illusionRules?: IllusionRuleDef[];
 }
 
 /**
@@ -56,9 +76,11 @@ export interface LevelData {
 export type CameraMode = 'orthographic' | 'perspective';
 
 /**
- * 图节点与边类型（Phase 2 / Phase 3）
+ * 图节点与边类型
  */
 export type EdgeType = 'physical' | 'illusion';
+
+export type IllusionDetectionMode = 'rule' | 'projection';
 
 export interface WalkableNode {
   id: string;
@@ -66,12 +88,12 @@ export interface WalkableNode {
   worldPos: Vec3;
   kind: BlockKind;
   mechanismId?: string;
+  localCoord?: GridCoord;
 }
 
-export interface GraphEdge {
-  from: string;
-  to: string;
-  type: EdgeType;
+export interface IllusionEdgeLink {
+  fromId: string;
+  toId: string;
 }
 
 export interface PathStep {

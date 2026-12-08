@@ -1,14 +1,26 @@
 import * as THREE from 'three';
 import './style.css';
 import { CharacterController } from './core/CharacterController';
-import { GraphManager } from './core/GraphManager';
+import { GraphManager, normalizeAngleDeg } from './core/GraphManager';
+import { IllusionDetector } from './core/IllusionDetector';
 import level1Json from './levels/level1.json';
+import level2Json from './levels/level2.json';
 import { DebugVisualizer } from './render/DebugVisualizer';
-import { LevelBuilder } from './render/LevelBuilder';
+import {
+  type BuiltLevel,
+  type BuiltMechanism,
+  LevelBuilder,
+} from './render/LevelBuilder';
 import { SceneManager } from './render/SceneManager';
-import type { CameraMode, GridCoord, LevelData } from './types/level';
+import { SeamGlowVisualizer } from './render/SeamGlowVisualizer';
+import type { CameraMode, IllusionDetectionMode, LevelData } from './types/level';
 
 const CLICK_DRAG_THRESHOLD_PX = 6;
+const DRAG_RAD_PER_PIXEL = 0.011;
+const ORBIT_DEG_PER_PIXEL = 0.28;
+const SNAP_SPEED_RAD_PER_SEC = 10;
+
+const LEVELS: LevelData[] = [level1Json as LevelData, level2Json as LevelData];
 
 function createTargetRing(): THREE.Mesh {
   const geometry = new THREE.RingGeometry(0.24, 0.32, 24);
@@ -24,70 +36,117 @@ function createTargetRing(): THREE.Mesh {
   return ring;
 }
 
-function bootstrap(): void {
-  const container = document.getElementById('canvas-container');
-  const toggleCameraBtn = document.getElementById('btn-toggle-camera');
-  const cameraLabel = document.getElementById('camera-btn-label');
-  const cameraDot = document.getElementById('camera-dot');
-  const cameraHint = document.getElementById('camera-hint');
-  const toggleDebugBtn = document.getElementById('btn-toggle-debug');
-  const debugLabel = document.getElementById('debug-btn-label');
-  const debugDot = document.getElementById('debug-dot');
+interface MechanismAnimState {
+  built: BuiltMechanism;
+  currentAngleRad: number;
+  snapTargetRad: number | null;
+}
 
-  if (
-    !container ||
-    !toggleCameraBtn ||
-    !cameraLabel ||
-    !cameraDot ||
-    !cameraHint ||
-    !toggleDebugBtn ||
-    !debugLabel ||
-    !debugDot
-  ) {
-    throw new Error('缺少必需的 DOM 容器或 HUD 控件');
+interface DragState {
+  kind: 'mechanism' | 'ortho-azimuth';
+  mechanismId?: string;
+  startX: number;
+  startY: number;
+  lastX: number;
+  isHandleHit: boolean;
+  activatedRotation: boolean;
+}
+
+function getEl<T extends HTMLElement>(id: string): T {
+  const el = document.getElementById(id);
+  if (!el) {
+    throw new Error(`缺少必需的 DOM 元素: #${id}`);
   }
+  return el as T;
+}
 
-  // 1. 初始化渲染场景与关卡几何
+function bootstrap(): void {
+  const container = getEl<HTMLElement>('canvas-container');
+  const levelSwitcher = getEl<HTMLElement>('level-switcher');
+  const levelTitle = getEl<HTMLElement>('level-title');
+  const levelHint = getEl<HTMLElement>('level-hint');
+  const illusionStatus = getEl<HTMLElement>('illusion-status');
+  const mechBtnGroup = getEl<HTMLElement>('mech-btn-group');
+
+  const resetLevelBtn = getEl<HTMLButtonElement>('btn-reset-level');
+  const toggleCameraBtn = getEl<HTMLButtonElement>('btn-toggle-camera');
+  const cameraLabel = getEl<HTMLElement>('camera-btn-label');
+  const cameraDot = getEl<HTMLElement>('camera-dot');
+  const cameraHint = getEl<HTMLElement>('camera-hint');
+  const toggleDebugBtn = getEl<HTMLButtonElement>('btn-toggle-debug');
+  const debugLabel = getEl<HTMLElement>('debug-btn-label');
+  const debugDot = getEl<HTMLElement>('debug-dot');
+  const toggleDetectorBtn = getEl<HTMLButtonElement>('btn-toggle-detector');
+  const detectorLabel = getEl<HTMLElement>('detector-btn-label');
+
+  const toggleExpOrbitBtn = getEl<HTMLButtonElement>('btn-toggle-exp-orbit');
+  const expOrbitDot = getEl<HTMLElement>('exp-orbit-dot');
+  const expOrbitLabel = getEl<HTMLElement>('exp-orbit-label');
+  const expOrbitPanel = getEl<HTMLElement>('exp-orbit-panel');
+  const azimuthSlider = getEl<HTMLInputElement>('azimuth-slider');
+  const azimuthValue = getEl<HTMLElement>('azimuth-value');
+  const resetAzimuthBtn = getEl<HTMLButtonElement>('btn-reset-azimuth');
+
+  const goalBanner = getEl<HTMLElement>('goal-banner');
+  const goalText = getEl<HTMLElement>('goal-text');
+  const goalReplayBtn = getEl<HTMLButtonElement>('btn-goal-replay');
+  const goalNextBtn = getEl<HTMLButtonElement>('btn-goal-next');
+
+  // 核心系统实例
   const sceneManager = new SceneManager(container);
   const levelBuilder = new LevelBuilder();
-  const levelData = level1Json as LevelData;
-  const builtLevel = levelBuilder.build(levelData);
-  sceneManager.scene.add(builtLevel.root);
+  const graphManager = new GraphManager();
+  const illusionDetector = new IllusionDetector({
+    mode: 'rule',
+    rules: [],
+    orthoCamera: sceneManager.orthoCamera,
+  });
+  const debugVisualizer = new DebugVisualizer();
+  sceneManager.scene.add(debugVisualizer.root);
+
+  const seamGlowVisualizer = new SeamGlowVisualizer();
+  sceneManager.scene.add(seamGlowVisualizer.root);
 
   const targetRing = createTargetRing();
   sceneManager.scene.add(targetRing);
 
-  // 2. 初始化逻辑层：节点图与角色控制器
-  const graphManager = new GraphManager();
-  graphManager.buildFromLevel(levelData);
+  // 当前关卡运行时状态
+  let currentLevelIndex = 0;
+  let currentLevel: LevelData = LEVELS[0];
+  let builtLevel: BuiltLevel | null = null;
+  let characterController: CharacterController | null = null;
+  let pickableMeshes: THREE.Mesh[] = [];
+  const mechStates = new Map<string, MechanismAnimState>();
 
-  const startNode = graphManager.getNodeAtCoord(levelData.start);
-  if (!startNode) {
-    throw new Error('关卡起点不在可行走节点图中');
-  }
+  let hasReachedGoal = false;
+  let experimentalOrbitEnabled = false;
+  let dragState: DragState | null = null;
+  let plainPointerDownPos: { x: number; y: number } | null = null;
 
-  const characterController = new CharacterController(startNode);
-  characterController.onArrive = () => {
-    targetRing.visible = false;
+  const updateCameraHint = (): void => {
+    const mode = sceneManager.getCameraMode();
+    if (mode === 'perspective') {
+      cameraHint.textContent =
+        '当前：自由透视上帝视角（左键旋转 / 右键平移 / 滚轮缩放）';
+      return;
+    }
+    if (experimentalOrbitEnabled) {
+      const az = sceneManager.getOrthoAzimuthDeg().toFixed(1);
+      cameraHint.textContent = `当前：水平单轴正交实验（方位 ${az}° / 俯仰 35.264° · 拖动空白处或滑块旋转）`;
+    } else {
+      cameraHint.textContent = '当前：正交等轴测视角（方位 45° / 俯仰 35.264°）';
+    }
   };
 
-  // 3. 初始化调试可视化（默认隐藏，按 D 键切换）
-  const debugVisualizer = new DebugVisualizer();
-  debugVisualizer.rebuild(graphManager);
-  sceneManager.scene.add(debugVisualizer.root);
-
-  // 4. HUD 状态同步
   const syncCameraHud = (mode: CameraMode): void => {
     if (mode === 'orthographic') {
       cameraLabel.textContent = '切换至：自由透视上帝视角';
       cameraDot.classList.remove('is-perspective');
-      cameraHint.textContent = '当前：正交等轴测视角（方位 45° / 俯仰 35.264°）';
     } else {
       cameraLabel.textContent = '切换至：正交游玩视角';
       cameraDot.classList.add('is-perspective');
-      cameraHint.textContent =
-        '当前：自由透视上帝视角（左键旋转 / 右键平移 / 滚轮缩放）';
     }
+    updateCameraHint();
   };
 
   const syncDebugHud = (visible: boolean): void => {
@@ -95,6 +154,242 @@ function bootstrap(): void {
     debugDot.classList.toggle('is-debug-on', visible);
     debugDot.classList.toggle('is-debug-off', !visible);
   };
+
+  const syncDetectorHud = (mode: IllusionDetectionMode): void => {
+    detectorLabel.textContent =
+      mode === 'rule' ? '判定：模式A(规则)' : '判定：模式B(NDC投影)';
+  };
+
+  const syncExpOrbitHud = (): void => {
+    expOrbitLabel.textContent = experimentalOrbitEnabled
+      ? '水平单轴旋转视角 (实验)：开'
+      : '水平单轴旋转视角 (实验)：关';
+    expOrbitDot.classList.toggle('is-debug-on', experimentalOrbitEnabled);
+    expOrbitDot.classList.toggle('is-debug-off', !experimentalOrbitEnabled);
+    expOrbitPanel.classList.toggle('is-hidden', !experimentalOrbitEnabled);
+
+    const az = sceneManager.getOrthoAzimuthDeg();
+    azimuthSlider.value = String(az);
+    azimuthValue.textContent = `${az.toFixed(1).replace(/\.0$/, '')}°`;
+    updateCameraHint();
+  };
+
+  const updateStatusBanner = (customWarning?: string): void => {
+    if (customWarning) {
+      illusionStatus.textContent = customWarning;
+      illusionStatus.classList.remove('is-connected', 'is-goal');
+      return;
+    }
+
+    if (hasReachedGoal) {
+      illusionStatus.textContent =
+        '已抵达终点！可切换“自由透视上帝视角”查看跨空间的 3D 错位路径';
+      illusionStatus.classList.remove('is-connected');
+      illusionStatus.classList.add('is-goal');
+      return;
+    }
+
+    const mechSummary = Array.from(mechStates.entries())
+      .map(([id, st]) => {
+        const name = st.built.def.name ?? id;
+        const settled = graphManager.isMechanismSettled(id);
+        const deg = normalizeAngleDeg(graphManager.getMechanismAngleDeg(id));
+        return settled ? `${name} ${deg}°` : `${name} 旋转中`;
+      })
+      .join(' · ');
+
+    const allSettled = Array.from(mechStates.keys()).every((id) =>
+      graphManager.isMechanismSettled(id)
+    );
+    const illusionCount = graphManager.getIllusionEdgePairs().length;
+
+    illusionStatus.classList.remove('is-goal');
+    if (!allSettled) {
+      illusionStatus.textContent = `${mechSummary} · 松手自动吸附至最近 90°`;
+      illusionStatus.classList.remove('is-connected');
+    } else if (illusionCount > 0) {
+      illusionStatus.textContent = `${mechSummary} · 已连通 ${illusionCount} 处错位通道`;
+      illusionStatus.classList.add('is-connected');
+    } else {
+      illusionStatus.textContent = `${mechSummary} · 错位通道未连通`;
+      illusionStatus.classList.remove('is-connected');
+    }
+  };
+
+  const refreshGraphAndIllusions = (): void => {
+    const links = illusionDetector.detect(graphManager);
+    graphManager.setIllusionEdges(links);
+    debugVisualizer.rebuild(graphManager);
+    seamGlowVisualizer.syncEdges(
+      graphManager.getIllusionEdgePairs(),
+      sceneManager.getOrthographicViewDirection()
+    );
+    updateStatusBanner();
+  };
+
+  const isMechanismBlocked = (mechanismId: string): boolean => {
+    if (!characterController) return false;
+    if (characterController.isMoving()) return true;
+    const currentNode = graphManager.getNode(
+      characterController.getCurrentNodeId()
+    );
+    return currentNode?.mechanismId === mechanismId;
+  };
+
+  const rotateMechanismByStep = (mechanismId: string, stepDeg = 90): void => {
+    const state = mechStates.get(mechanismId);
+    if (!state) return;
+
+    if (isMechanismBlocked(mechanismId)) {
+      updateStatusBanner(
+        '角色正在移动或位于该机关上，请先走回静态平台再旋转'
+      );
+      return;
+    }
+
+    const baseRad = state.snapTargetRad ?? state.currentAngleRad;
+    const nearestSnappedRad =
+      Math.round(baseRad / (Math.PI / 2)) * (Math.PI / 2);
+    state.snapTargetRad =
+      nearestSnappedRad + THREE.MathUtils.degToRad(stepDeg);
+    targetRing.visible = false;
+    graphManager.setMechanismState(mechanismId, 0, false);
+    refreshGraphAndIllusions();
+  };
+
+  const rebuildLevelTabs = (): void => {
+    levelSwitcher.innerHTML = '';
+    LEVELS.forEach((lvl, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `level-tab${idx === currentLevelIndex ? ' is-active' : ''}`;
+      btn.textContent = `第 ${idx + 1} 关`;
+      btn.title = lvl.name;
+      btn.addEventListener('click', () => {
+        if (idx !== currentLevelIndex) {
+          loadLevel(idx);
+        }
+      });
+      levelSwitcher.appendChild(btn);
+    });
+  };
+
+  const rebuildMechanismButtons = (): void => {
+    mechBtnGroup.innerHTML = '';
+    for (const [id, state] of mechStates.entries()) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'hud-btn';
+      btn.textContent = `↻ 旋转${state.built.def.name ?? id} (+90°)`;
+      btn.addEventListener('click', () => rotateMechanismByStep(id, 90));
+      mechBtnGroup.appendChild(btn);
+    }
+  };
+
+  const hideGoalBanner = (): void => {
+    goalBanner.classList.add('is-hidden');
+  };
+
+  const showGoalBanner = (): void => {
+    goalText.textContent =
+      currentLevel.completionText ?? `恭喜完成 ${currentLevel.name}！`;
+    const hasNext = currentLevelIndex < LEVELS.length - 1;
+    goalNextBtn.classList.toggle('is-hidden', !hasNext);
+    goalBanner.classList.remove('is-hidden');
+  };
+
+  const loadLevel = (index: number): void => {
+    currentLevelIndex = index;
+    currentLevel = LEVELS[index];
+    hasReachedGoal = false;
+    dragState = null;
+    plainPointerDownPos = null;
+    targetRing.visible = false;
+    hideGoalBanner();
+
+    if (builtLevel) {
+      sceneManager.scene.remove(builtLevel.root);
+      levelBuilder.disposeBuiltLevel(builtLevel);
+      builtLevel = null;
+    }
+
+    sceneManager.setLevelFraming(
+      currentLevel.cameraTarget ?? { x: 0, y: 0, z: 0 },
+      currentLevel.orthoFrustumHeight ?? 11
+    );
+    sceneManager.resetIsometricCamera();
+    syncExpOrbitHud();
+
+    builtLevel = levelBuilder.build(
+      currentLevel,
+      sceneManager.viewportResolution
+    );
+    sceneManager.scene.add(builtLevel.root);
+
+    graphManager.buildFromLevel(currentLevel);
+    illusionDetector.setRules(currentLevel.illusionRules ?? []);
+
+    const startNode = graphManager.getNodeAtCoord(currentLevel.start);
+    if (!startNode) {
+      throw new Error(`关卡 ${currentLevel.id} 起点不在可行走节点图中`);
+    }
+
+    characterController = new CharacterController(startNode);
+    characterController.setViewDirection(
+      sceneManager.getOrthographicViewDirection()
+    );
+    characterController.onArrive = (node) => {
+      targetRing.visible = false;
+      if (node.kind === 'goal') {
+        hasReachedGoal = true;
+        updateStatusBanner();
+        showGoalBanner();
+      }
+    };
+
+    mechStates.clear();
+    for (const [id, built] of builtLevel.mechanisms.entries()) {
+      const initialRad = THREE.MathUtils.degToRad(
+        built.def.initialAngleDeg ?? 0
+      );
+      mechStates.set(id, {
+        built,
+        currentAngleRad: initialRad,
+        snapTargetRad: null,
+      });
+    }
+
+    pickableMeshes = Array.from(builtLevel.blockMeshes.values());
+    for (const builtMech of builtLevel.mechanisms.values()) {
+      for (const mesh of builtMech.interactiveMeshes) {
+        if (!pickableMeshes.includes(mesh)) {
+          pickableMeshes.push(mesh);
+        }
+      }
+    }
+
+    levelTitle.textContent = currentLevel.name;
+    levelHint.textContent = currentLevel.hint ?? currentLevel.description ?? '';
+
+    rebuildLevelTabs();
+    rebuildMechanismButtons();
+    refreshGraphAndIllusions();
+  };
+
+  // 按钮与快捷键绑定
+  resetLevelBtn.addEventListener('click', () => {
+    loadLevel(currentLevelIndex);
+  });
+
+  goalReplayBtn.addEventListener('click', () => {
+    loadLevel(currentLevelIndex);
+  });
+
+  goalNextBtn.addEventListener('click', () => {
+    if (currentLevelIndex < LEVELS.length - 1) {
+      loadLevel(currentLevelIndex + 1);
+    }
+  });
 
   toggleCameraBtn.addEventListener('click', () => {
     syncCameraHud(sceneManager.toggleCameraMode());
@@ -104,73 +399,86 @@ function bootstrap(): void {
     syncDebugHud(debugVisualizer.toggle());
   });
 
+  toggleDetectorBtn.addEventListener('click', () => {
+    const nextMode: IllusionDetectionMode =
+      illusionDetector.getMode() === 'rule' ? 'projection' : 'rule';
+    illusionDetector.setMode(nextMode);
+    syncDetectorHud(nextMode);
+    refreshGraphAndIllusions();
+  });
+
+  const applyOrthoAzimuth = (deg: number): void => {
+    sceneManager.setOrthoAzimuthDeg(deg);
+    characterController?.setViewDirection(
+      sceneManager.getOrthographicViewDirection()
+    );
+    syncExpOrbitHud();
+    refreshGraphAndIllusions();
+  };
+
+  toggleExpOrbitBtn.addEventListener('click', () => {
+    experimentalOrbitEnabled = !experimentalOrbitEnabled;
+    if (experimentalOrbitEnabled) {
+      sceneManager.setCameraMode('orthographic');
+      syncCameraHud('orthographic');
+      illusionDetector.setMode('projection');
+      syncDetectorHud('projection');
+    } else {
+      sceneManager.resetIsometricCamera();
+      characterController?.setViewDirection(
+        sceneManager.getOrthographicViewDirection()
+      );
+    }
+    syncExpOrbitHud();
+    refreshGraphAndIllusions();
+  });
+
+  azimuthSlider.addEventListener('input', () => {
+    applyOrthoAzimuth(Number(azimuthSlider.value));
+  });
+
+  resetAzimuthBtn.addEventListener('click', () => {
+    applyOrthoAzimuth(45);
+  });
+
   window.addEventListener('keydown', (event: KeyboardEvent) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === 'd' || event.key === 'D') {
       syncDebugHud(debugVisualizer.toggle());
+    } else if (event.key === 'r' || event.key === 'R') {
+      loadLevel(currentLevelIndex);
     }
   });
 
-  // 5. 射线检测点击方块 -> BFS 寻路 -> 角色平滑移动
+  // 射线检测与交互
   const raycaster = new THREE.Raycaster();
   const ndcPointer = new THREE.Vector2();
-  const blockMeshList = Array.from(builtLevel.blockMeshes.values());
-  let pointerDownPos: { x: number; y: number } | null = null;
-
   const domElem = sceneManager.renderer.domElement;
 
-  const updatePointerNdc = (clientX: number, clientY: number): void => {
+  const pickMesh = (clientX: number, clientY: number): THREE.Mesh | null => {
     const rect = domElem.getBoundingClientRect();
     ndcPointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     ndcPointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
-  };
-
-  const pickWalkableBlock = (
-    clientX: number,
-    clientY: number
-  ): THREE.Mesh | null => {
-    updatePointerNdc(clientX, clientY);
     raycaster.setFromCamera(ndcPointer, sceneManager.getActiveCamera());
-    const hits = raycaster.intersectObjects(blockMeshList, false);
-    if (hits.length === 0) return null;
-
-    const hitMesh = hits[0].object as THREE.Mesh;
-    return hitMesh.userData.walkable ? hitMesh : null;
+    const hits = raycaster.intersectObjects(pickableMeshes, false);
+    return hits.length > 0 ? (hits[0].object as THREE.Mesh) : null;
   };
 
-  domElem.addEventListener('pointerdown', (event: PointerEvent) => {
-    if (event.button !== 0) return;
-    pointerDownPos = { x: event.clientX, y: event.clientY };
-  });
+  const tryWalkToMesh = (mesh: THREE.Mesh): void => {
+    if (!characterController || !mesh.userData.walkable) return;
+    const nodeId = mesh.userData.nodeId as string | undefined;
+    if (!nodeId) return;
 
-  domElem.addEventListener('pointermove', (event: PointerEvent) => {
-    const hit = pickWalkableBlock(event.clientX, event.clientY);
-    domElem.style.cursor = hit ? 'pointer' : 'default';
-  });
-
-  domElem.addEventListener('pointerup', (event: PointerEvent) => {
-    if (event.button !== 0 || !pointerDownPos) return;
-    const dx = event.clientX - pointerDownPos.x;
-    const dy = event.clientY - pointerDownPos.y;
-    pointerDownPos = null;
-
-    // 过滤透视模式下 OrbitControls 的拖拽操作
-    if (Math.hypot(dx, dy) > CLICK_DRAG_THRESHOLD_PX) {
-      return;
-    }
-
-    const hitMesh = pickWalkableBlock(event.clientX, event.clientY);
-    if (!hitMesh) return;
-
-    const coord = hitMesh.userData.gridCoord as GridCoord | undefined;
-    if (!coord) return;
-
-    const targetNode = graphManager.getNodeAtCoord(coord);
-    if (!targetNode) return;
+    const targetNode = graphManager.getNode(nodeId);
+    if (!targetNode || !graphManager.isNodeSettled(targetNode)) return;
 
     const originId = characterController.getNavigationOriginNodeId();
     const path = graphManager.findPath(originId, targetNode.id);
     if (!path || path.length === 0) return;
+
+    hasReachedGoal = false;
+    hideGoalBanner();
+    updateStatusBanner();
 
     if (path.length > 1) {
       targetRing.position.set(
@@ -182,17 +490,203 @@ function bootstrap(): void {
     }
 
     characterController.setPath(path);
+  };
+
+  domElem.addEventListener('pointerdown', (event: PointerEvent) => {
+    if (event.button !== 0) return;
+
+    const hitMesh = pickMesh(event.clientX, event.clientY);
+    const mechanismId = hitMesh?.userData.mechanismId as string | undefined;
+
+    if (hitMesh && mechanismId) {
+      dragState = {
+        kind: 'mechanism',
+        mechanismId,
+        startX: event.clientX,
+        startY: event.clientY,
+        lastX: event.clientX,
+        isHandleHit: Boolean(hitMesh.userData.isHandle),
+        activatedRotation: false,
+      };
+      sceneManager.setOrbitTemporarilyPaused(true);
+      return;
+    }
+
+    if (
+      experimentalOrbitEnabled &&
+      sceneManager.getCameraMode() === 'orthographic'
+    ) {
+      dragState = {
+        kind: 'ortho-azimuth',
+        startX: event.clientX,
+        startY: event.clientY,
+        lastX: event.clientX,
+        isHandleHit: false,
+        activatedRotation: false,
+      };
+      return;
+    }
+
+    plainPointerDownPos = { x: event.clientX, y: event.clientY };
   });
 
+  domElem.addEventListener('pointermove', (event: PointerEvent) => {
+    if (dragState) {
+      const totalDist = Math.hypot(
+        event.clientX - dragState.startX,
+        event.clientY - dragState.startY
+      );
+
+      if (dragState.kind === 'ortho-azimuth') {
+        if (!dragState.activatedRotation && totalDist >= CLICK_DRAG_THRESHOLD_PX) {
+          dragState.activatedRotation = true;
+        }
+        if (dragState.activatedRotation) {
+          const dx = event.clientX - dragState.lastX;
+          applyOrthoAzimuth(
+            sceneManager.getOrthoAzimuthDeg() - dx * ORBIT_DEG_PER_PIXEL
+          );
+          domElem.style.cursor = 'ew-resize';
+        }
+        dragState.lastX = event.clientX;
+        return;
+      }
+
+      const mechId = dragState.mechanismId!;
+      const state = mechStates.get(mechId);
+      if (!state) return;
+
+      if (!dragState.activatedRotation && totalDist >= CLICK_DRAG_THRESHOLD_PX) {
+        if (isMechanismBlocked(mechId)) {
+          updateStatusBanner(
+            '角色正在移动或位于该机关上，请先走回静态平台再旋转'
+          );
+          dragState = null;
+          sceneManager.setOrbitTemporarilyPaused(false);
+          return;
+        }
+        dragState.activatedRotation = true;
+        state.snapTargetRad = null;
+        targetRing.visible = false;
+        graphManager.setMechanismState(mechId, 0, false);
+        refreshGraphAndIllusions();
+      }
+
+      if (dragState.activatedRotation) {
+        const dx = event.clientX - dragState.lastX;
+        state.currentAngleRad += dx * DRAG_RAD_PER_PIXEL;
+        state.built.group.rotation[state.built.def.axis] = state.currentAngleRad;
+        domElem.style.cursor = 'grabbing';
+      }
+
+      dragState.lastX = event.clientX;
+      return;
+    }
+
+    const hoverMesh = pickMesh(event.clientX, event.clientY);
+    if (hoverMesh?.userData.isHandle) {
+      domElem.style.cursor = 'grab';
+    } else if (hoverMesh?.userData.walkable) {
+      domElem.style.cursor = 'pointer';
+    } else if (
+      experimentalOrbitEnabled &&
+      sceneManager.getCameraMode() === 'orthographic'
+    ) {
+      domElem.style.cursor = 'ew-resize';
+    } else {
+      domElem.style.cursor = 'default';
+    }
+  });
+
+  const finishPointerInteraction = (event: PointerEvent): void => {
+    if (dragState) {
+      const currentDrag = dragState;
+      dragState = null;
+      sceneManager.setOrbitTemporarilyPaused(false);
+      domElem.style.cursor = 'default';
+
+      if (currentDrag.kind === 'ortho-azimuth') {
+        if (!currentDrag.activatedRotation) {
+          const hitMesh = pickMesh(event.clientX, event.clientY);
+          if (hitMesh) tryWalkToMesh(hitMesh);
+        }
+        return;
+      }
+
+      const mechId = currentDrag.mechanismId!;
+      const state = mechStates.get(mechId);
+      if (!state) return;
+
+      if (currentDrag.activatedRotation) {
+        const snappedRad =
+          Math.round(state.currentAngleRad / (Math.PI / 2)) * (Math.PI / 2);
+        state.snapTargetRad = snappedRad;
+        return;
+      }
+
+      if (currentDrag.isHandleHit) {
+        rotateMechanismByStep(mechId, 90);
+      } else {
+        const hitMesh = pickMesh(event.clientX, event.clientY);
+        if (hitMesh) {
+          tryWalkToMesh(hitMesh);
+        }
+      }
+      return;
+    }
+
+    if (!plainPointerDownPos) return;
+    const dx = event.clientX - plainPointerDownPos.x;
+    const dy = event.clientY - plainPointerDownPos.y;
+    plainPointerDownPos = null;
+
+    if (Math.hypot(dx, dy) > CLICK_DRAG_THRESHOLD_PX) {
+      return;
+    }
+
+    const hitMesh = pickMesh(event.clientX, event.clientY);
+    if (hitMesh) {
+      tryWalkToMesh(hitMesh);
+    }
+  };
+
+  domElem.addEventListener('pointerup', finishPointerInteraction);
+  domElem.addEventListener('pointercancel', finishPointerInteraction);
+
+  // 初始化并启动第 1 关
   syncCameraHud(sceneManager.getCameraMode());
   syncDebugHud(debugVisualizer.isVisible());
+  syncDetectorHud(illusionDetector.getMode());
+  loadLevel(0);
 
-  // 6. 主渲染循环：同步角色逻辑坐标与朝向到 Three.js 网格
   sceneManager.start((deltaSec) => {
-    characterController.update(deltaSec);
-    const pos = characterController.getPosition();
-    builtLevel.character.position.set(pos.x, pos.y, pos.z);
-    builtLevel.character.rotation.y = characterController.getFacingYawRad();
+    for (const [mechId, state] of mechStates.entries()) {
+      if (state.snapTargetRad === null) continue;
+
+      const diff = state.snapTargetRad - state.currentAngleRad;
+      const maxStep = SNAP_SPEED_RAD_PER_SEC * deltaSec;
+
+      if (Math.abs(diff) <= maxStep || Math.abs(diff) < 1e-3) {
+        state.currentAngleRad = state.snapTargetRad;
+        state.snapTargetRad = null;
+        state.built.group.rotation[state.built.def.axis] = state.currentAngleRad;
+
+        const snappedDeg = THREE.MathUtils.radToDeg(state.currentAngleRad);
+        graphManager.setMechanismState(mechId, snappedDeg, true);
+        refreshGraphAndIllusions();
+      } else {
+        state.currentAngleRad += Math.sign(diff) * maxStep;
+        state.built.group.rotation[state.built.def.axis] = state.currentAngleRad;
+      }
+    }
+
+    seamGlowVisualizer.update(deltaSec);
+    if (characterController && builtLevel) {
+      characterController.update(deltaSec);
+      const pos = characterController.getPosition();
+      builtLevel.character.position.set(pos.x, pos.y, pos.z);
+      builtLevel.character.rotation.y = characterController.getFacingYawRad();
+    }
   });
 }
 

@@ -1,14 +1,10 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import type { CameraMode } from '../types/level';
+import type { CameraMode, Vec3 } from '../types/level';
 
-/**
- * 标准等轴测角度：
- * - 方位角 (Azimuth): 45°
- * - 俯仰角 (Elevation): arctan(1 / sqrt(2)) ≈ 35.264°
- */
 const ISO_DISTANCE = 35;
-const ISO_FRUSTUM_HEIGHT = 11;
+const DEFAULT_ISO_AZIMUTH_DEG = 45;
+const ISO_ELEVATION_RAD = Math.atan(1 / Math.SQRT2); // 35.2643897°
 
 export class SceneManager {
   public readonly scene: THREE.Scene;
@@ -16,9 +12,14 @@ export class SceneManager {
   public readonly orthoCamera: THREE.OrthographicCamera;
   public readonly perspCamera: THREE.PerspectiveCamera;
   public readonly controls: OrbitControls;
+  public readonly viewportResolution = new THREE.Vector2(1, 1);
 
   private container: HTMLElement;
   private mode: CameraMode = 'orthographic';
+  private orthoAzimuthDeg = DEFAULT_ISO_AZIMUTH_DEG;
+  private orthoTarget = new THREE.Vector3(0, 0, 0);
+  private orthoFrustumHeight = 11;
+
   private animationFrameId: number | null = null;
   private onBeforeRender?: (deltaSec: number) => void;
   private lastTimeMs = 0;
@@ -29,23 +30,23 @@ export class SceneManager {
     const height = Math.max(container.clientHeight, 1);
     const aspect = width / height;
 
-    // 1. 初始化场景（无雾效干扰，背景透明以呈现 CSS 渐变天空）
     this.scene = new THREE.Scene();
 
-    // 2. 初始化 WebGL 渲染器：开启抗锯齿，严禁开启实时阴影（ShadowMap）
+    // 严禁开启实时阴影（ShadowMap），保持抗锯齿与 sRGB 色彩空间
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       alpha: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const dpr = Math.min(window.devicePixelRatio, 2);
+    this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height);
     this.renderer.shadowMap.enabled = false;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.viewportResolution.set(width * dpr, height * dpr);
     container.appendChild(this.renderer.domElement);
 
-    // 3. 配置标准等轴测正交相机（方位角 45°，俯仰角 35.264°）
-    const halfH = ISO_FRUSTUM_HEIGHT / 2;
+    const halfH = this.orthoFrustumHeight / 2;
     const halfW = halfH * aspect;
     this.orthoCamera = new THREE.OrthographicCamera(
       -halfW,
@@ -55,58 +56,84 @@ export class SceneManager {
       0.1,
       200
     );
-    this.resetIsometricCamera();
+    this.updateOrthographicPose();
 
-    // 4. 配置自由透视上帝视角相机与 OrbitControls
     this.perspCamera = new THREE.PerspectiveCamera(45, aspect, 0.1, 200);
-    this.perspCamera.position.set(10, 9.5, 10);
-    this.perspCamera.lookAt(0, 0, 0);
+    this.perspCamera.position.set(11, 10, 12);
+    this.perspCamera.lookAt(1.5, 1.0, 0.5);
 
     this.controls = new OrbitControls(this.perspCamera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
-    this.controls.target.set(0, 0.3, 0);
+    this.controls.target.set(1.5, 1.0, 0.5);
     this.controls.minDistance = 4;
     this.controls.maxDistance = 45;
     this.controls.enabled = false;
 
-    // 5. 添加无阴影风格化基础照明（Phase 4 将替换为自定义 GLSL Shader）
-    this.setupMinimalLighting();
-
     window.addEventListener('resize', this.handleResize);
   }
 
-  private setupMinimalLighting(): void {
-    const ambient = new THREE.AmbientLight(0xfff6ef, 1.35);
-    this.scene.add(ambient);
+  public setLevelFraming(target: Vec3, frustumHeight: number): void {
+    this.orthoTarget.set(target.x, target.y, target.z);
+    this.orthoFrustumHeight = frustumHeight;
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.45);
-    keyLight.position.set(8, 16, 6);
-    keyLight.castShadow = false;
-    this.scene.add(keyLight);
+    this.controls.target.set(target.x + 1.5, target.y + 1.0, target.z + 0.5);
+    this.controls.update();
 
-    const fillLight = new THREE.DirectionalLight(0xc2dcf2, 0.65);
-    fillLight.position.set(-10, 4, -8);
-    fillLight.castShadow = false;
-    this.scene.add(fillLight);
+    this.updateOrthoFrustum();
+    this.updateOrthographicPose();
   }
 
   /**
-   * 重置正交相机到严格数学等轴测视角：
-   * 方向向量 (1, 1, 1) 在 XZ 平面的投影为 45° 方位角，
-   * 仰角为 arctan(1 / sqrt(2)) ≈ 35.2643897°。
+   * 重置正交相机到标准等轴测角度（方位角 45°，俯仰角 35.264°）。
    */
   public resetIsometricCamera(): void {
-    const azimuthRad = THREE.MathUtils.degToRad(45);
-    const elevationRad = Math.atan(1 / Math.SQRT2); // 35.2643897°
+    this.orthoAzimuthDeg = DEFAULT_ISO_AZIMUTH_DEG;
+    this.updateOrthographicPose();
+  }
 
-    const cosEl = Math.cos(elevationRad);
-    const x = ISO_DISTANCE * cosEl * Math.sin(azimuthRad);
-    const y = ISO_DISTANCE * Math.sin(elevationRad);
-    const z = ISO_DISTANCE * cosEl * Math.cos(azimuthRad);
+  /**
+   * 水平单轴旋转正交相机（保持俯仰角 35.264° 不变）。
+   */
+  public setOrthoAzimuthDeg(azimuthDeg: number): void {
+    const wrapped = ((azimuthDeg % 360) + 360) % 360;
+    this.orthoAzimuthDeg = wrapped;
+    this.updateOrthographicPose();
+  }
 
-    this.orthoCamera.position.set(x, y, z);
-    this.orthoCamera.lookAt(0, 0, 0);
+  public getOrthoAzimuthDeg(): number {
+    return this.orthoAzimuthDeg;
+  }
+
+  private updateOrthographicPose(): void {
+    const azimuthRad = THREE.MathUtils.degToRad(this.orthoAzimuthDeg);
+    const cosEl = Math.cos(ISO_ELEVATION_RAD);
+
+    const dx = ISO_DISTANCE * cosEl * Math.sin(azimuthRad);
+    const dy = ISO_DISTANCE * Math.sin(ISO_ELEVATION_RAD);
+    const dz = ISO_DISTANCE * cosEl * Math.cos(azimuthRad);
+
+    this.orthoCamera.position.set(
+      this.orthoTarget.x + dx,
+      this.orthoTarget.y + dy,
+      this.orthoTarget.z + dz
+    );
+    this.orthoCamera.lookAt(this.orthoTarget);
+    this.orthoCamera.updateMatrixWorld();
+    this.orthoCamera.updateProjectionMatrix();
+  }
+
+  private updateOrthoFrustum(): void {
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+    const aspect = width / height;
+    const halfH = this.orthoFrustumHeight / 2;
+    const halfW = halfH * aspect;
+
+    this.orthoCamera.left = -halfW;
+    this.orthoCamera.right = halfW;
+    this.orthoCamera.top = halfH;
+    this.orthoCamera.bottom = -halfH;
     this.orthoCamera.updateProjectionMatrix();
   }
 
@@ -118,6 +145,20 @@ export class SceneManager {
     return this.mode === 'orthographic' ? this.orthoCamera : this.perspCamera;
   }
 
+  public getOrthographicViewDirection(): Vec3 {
+    const dir = this.orthoCamera.position
+      .clone()
+      .sub(this.orthoTarget)
+      .normalize();
+    return { x: dir.x, y: dir.y, z: dir.z };
+  }
+
+  public setOrbitTemporarilyPaused(paused: boolean): void {
+    if (this.mode === 'perspective') {
+      this.controls.enabled = !paused;
+    }
+  }
+
   public setCameraMode(nextMode: CameraMode): void {
     if (this.mode === nextMode) return;
     this.mode = nextMode;
@@ -127,7 +168,7 @@ export class SceneManager {
       this.controls.update();
     } else {
       this.controls.enabled = false;
-      this.resetIsometricCamera();
+      this.updateOrthographicPose();
     }
   }
 
@@ -165,18 +206,15 @@ export class SceneManager {
     const height = Math.max(this.container.clientHeight, 1);
     const aspect = width / height;
 
-    const halfH = ISO_FRUSTUM_HEIGHT / 2;
-    const halfW = halfH * aspect;
-    this.orthoCamera.left = -halfW;
-    this.orthoCamera.right = halfW;
-    this.orthoCamera.top = halfH;
-    this.orthoCamera.bottom = -halfH;
-    this.orthoCamera.updateProjectionMatrix();
+    this.updateOrthoFrustum();
 
     this.perspCamera.aspect = aspect;
     this.perspCamera.updateProjectionMatrix();
 
+    const dpr = Math.min(window.devicePixelRatio, 2);
+    this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(width, height);
+    this.viewportResolution.set(width * dpr, height * dpr);
   };
 
   public dispose(): void {

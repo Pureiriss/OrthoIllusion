@@ -2,8 +2,11 @@ import type {
   BlockDef,
   EdgeType,
   GridCoord,
+  IllusionEdgeLink,
   LevelData,
+  MechanismDef,
   PathStep,
+  RotationAxis,
   WalkableNode,
 } from '../types/level';
 
@@ -11,6 +14,54 @@ const DIST_EPSILON = 1e-4;
 
 export function makeCoordKey(coord: GridCoord): string {
   return `${coord.x},${coord.y},${coord.z}`;
+}
+
+export function normalizeQuarterTurns(angleDeg: number): number {
+  const turns = Math.round(angleDeg / 90);
+  return ((turns % 4) + 4) % 4;
+}
+
+export function normalizeAngleDeg(angleDeg: number): number {
+  return normalizeQuarterTurns(angleDeg) * 90;
+}
+
+/**
+ * 对局部整数网格坐标执行严格 90° 倍数的右手定则旋转，避免浮点误差漂移。
+ */
+export function rotateLocalGridCoord(
+  local: GridCoord,
+  axis: RotationAxis,
+  angleDeg: number
+): GridCoord {
+  const turns = normalizeQuarterTurns(angleDeg);
+  let { x, y, z } = local;
+
+  for (let i = 0; i < turns; i++) {
+    if (axis === 'y') {
+      const nextX = z;
+      const nextZ = -x;
+      x = nextX;
+      z = nextZ;
+    } else if (axis === 'x') {
+      const nextY = -z;
+      const nextZ = y;
+      y = nextY;
+      z = nextZ;
+    } else {
+      const nextX = -y;
+      const nextY = x;
+      x = nextX;
+      y = nextY;
+    }
+  }
+
+  return { x, y, z };
+}
+
+interface MechanismState {
+  def: MechanismDef;
+  angleDeg: number;
+  settled: boolean;
 }
 
 /**
@@ -22,21 +73,36 @@ export class GraphManager {
   private readonly coordToNodeId = new Map<string, string>();
   private readonly physicalEdges = new Map<string, Set<string>>();
   private readonly illusionEdges = new Map<string, Set<string>>();
+  private readonly mechanisms = new Map<string, MechanismState>();
 
   /**
-   * 根据关卡 JSON 重建静态节点图并自动计算物理相邻边。
+   * 根据关卡 JSON 重建静态与机关节点图，并自动计算物理相邻边。
    */
   public buildFromLevel(level: LevelData): void {
     this.nodes.clear();
     this.coordToNodeId.clear();
     this.physicalEdges.clear();
     this.illusionEdges.clear();
+    this.mechanisms.clear();
 
     for (const block of level.blocks) {
       this.registerStaticBlockNode(block);
     }
 
-    this.rebuildPhysicalEdges();
+    for (const mech of level.mechanisms ?? []) {
+      const initialAngleDeg = normalizeAngleDeg(mech.initialAngleDeg ?? 0);
+      this.mechanisms.set(mech.id, {
+        def: mech,
+        angleDeg: initialAngleDeg,
+        settled: true,
+      });
+
+      for (const localBlock of mech.blocks) {
+        this.registerMechanismBlockNode(mech, localBlock, initialAngleDeg);
+      }
+    }
+
+    this.rebuildCoordLookupAndPhysicalEdges();
   }
 
   private registerStaticBlockNode(block: BlockDef): void {
@@ -56,25 +122,119 @@ export class GraphManager {
     };
 
     this.nodes.set(id, node);
-    this.coordToNodeId.set(key, id);
     this.physicalEdges.set(id, new Set());
     this.illusionEdges.set(id, new Set());
   }
 
+  private registerMechanismBlockNode(
+    mech: MechanismDef,
+    localBlock: BlockDef,
+    angleDeg: number
+  ): void {
+    const kind = localBlock.kind ?? 'normal';
+    if (localBlock.walkable === false || kind === 'decorative') {
+      return;
+    }
+
+    const localCoord: GridCoord = {
+      x: localBlock.x,
+      y: localBlock.y,
+      z: localBlock.z,
+    };
+    const id = localBlock.id ?? `${mech.id}:${makeCoordKey(localCoord)}`;
+    const worldCoord = this.computeMechanismWorldCoord(mech, localCoord, angleDeg);
+
+    const node: WalkableNode = {
+      id,
+      gridCoord: worldCoord,
+      worldPos: { x: worldCoord.x, y: worldCoord.y + 0.5, z: worldCoord.z },
+      kind,
+      mechanismId: mech.id,
+      localCoord,
+    };
+
+    this.nodes.set(id, node);
+    this.physicalEdges.set(id, new Set());
+    this.illusionEdges.set(id, new Set());
+  }
+
+  private computeMechanismWorldCoord(
+    mech: MechanismDef,
+    localCoord: GridCoord,
+    angleDeg: number
+  ): GridCoord {
+    const rotated = rotateLocalGridCoord(localCoord, mech.axis, angleDeg);
+    return {
+      x: mech.pivot.x + rotated.x,
+      y: mech.pivot.y + rotated.y,
+      z: mech.pivot.z + rotated.z,
+    };
+  }
+
   /**
-   * 自动计算物理相邻边：
-   * 仅当两节点 3D 欧氏距离为 1 且高度差合法（平齐相邻，防止垂直堆叠方块误连通）时建边。
+   * 更新机关的逻辑状态。
+   * 当机关旋转吸附到 90° 倍数（settled = true）时，同步节点坐标并重算物理邻接边。
    */
-  public rebuildPhysicalEdges(): void {
+  public setMechanismState(
+    mechanismId: string,
+    angleDeg: number,
+    settled: boolean
+  ): void {
+    const state = this.mechanisms.get(mechanismId);
+    if (!state) return;
+
+    state.settled = settled;
+    if (settled) {
+      state.angleDeg = normalizeAngleDeg(angleDeg);
+      for (const node of this.nodes.values()) {
+        if (node.mechanismId === mechanismId && node.localCoord) {
+          const worldCoord = this.computeMechanismWorldCoord(
+            state.def,
+            node.localCoord,
+            state.angleDeg
+          );
+          node.gridCoord = worldCoord;
+          node.worldPos = {
+            x: worldCoord.x,
+            y: worldCoord.y + 0.5,
+            z: worldCoord.z,
+          };
+        }
+      }
+    }
+
+    this.rebuildCoordLookupAndPhysicalEdges();
+  }
+
+  public getMechanismAngleDeg(mechanismId: string): number {
+    return this.mechanisms.get(mechanismId)?.angleDeg ?? 0;
+  }
+
+  public isMechanismSettled(mechanismId: string): boolean {
+    return this.mechanisms.get(mechanismId)?.settled ?? true;
+  }
+
+  public isNodeSettled(node: WalkableNode): boolean {
+    return !node.mechanismId || this.isMechanismSettled(node.mechanismId);
+  }
+
+  public rebuildCoordLookupAndPhysicalEdges(): void {
+    this.coordToNodeId.clear();
     for (const neighbors of this.physicalEdges.values()) {
       neighbors.clear();
     }
 
-    const list = Array.from(this.nodes.values());
-    for (let i = 0; i < list.length; i++) {
-      const a = list[i];
-      for (let j = i + 1; j < list.length; j++) {
-        const b = list[j];
+    const activeNodes: WalkableNode[] = [];
+    for (const node of this.nodes.values()) {
+      if (!this.isNodeSettled(node)) continue;
+      this.coordToNodeId.set(makeCoordKey(node.gridCoord), node.id);
+      activeNodes.push(node);
+    }
+
+    for (let i = 0; i < activeNodes.length; i++) {
+      const a = activeNodes[i];
+      for (let j = i + 1; j < activeNodes.length; j++) {
+        const b = activeNodes[j];
         if (this.isPhysicallyAdjacent(a, b)) {
           this.addUndirectedEdge(this.physicalEdges, a.id, b.id);
         }
@@ -94,16 +254,29 @@ export class GraphManager {
     return isUnitDistance && isValidHeightDiff;
   }
 
+  public hasPhysicalEdge(aId: string, bId: string): boolean {
+    return this.physicalEdges.get(aId)?.has(bId) ?? false;
+  }
+
   /**
-   * 替换当前所有视觉错位边（Phase 3 由 IllusionDetector 调用）。
+   * 替换当前所有视觉错位边（由 IllusionDetector 调用）。
    */
-  public setIllusionEdges(pairs: ReadonlyArray<readonly [string, string]>): void {
+  public setIllusionEdges(links: ReadonlyArray<IllusionEdgeLink>): void {
     for (const neighbors of this.illusionEdges.values()) {
       neighbors.clear();
     }
-    for (const [aId, bId] of pairs) {
-      if (this.nodes.has(aId) && this.nodes.has(bId) && aId !== bId) {
-        this.addUndirectedEdge(this.illusionEdges, aId, bId);
+    for (const link of links) {
+      const a = this.nodes.get(link.fromId);
+      const b = this.nodes.get(link.toId);
+      if (
+        a &&
+        b &&
+        a.id !== b.id &&
+        this.isNodeSettled(a) &&
+        this.isNodeSettled(b) &&
+        !this.hasPhysicalEdge(a.id, b.id)
+      ) {
+        this.addUndirectedEdge(this.illusionEdges, a.id, b.id);
       }
     }
   }
@@ -128,6 +301,12 @@ export class GraphManager {
 
   public getAllNodes(): WalkableNode[] {
     return Array.from(this.nodes.values());
+  }
+
+  public getSettledNodes(): WalkableNode[] {
+    return Array.from(this.nodes.values()).filter((node) =>
+      this.isNodeSettled(node)
+    );
   }
 
   public getPhysicalEdgePairs(): Array<[WalkableNode, WalkableNode]> {
@@ -163,7 +342,12 @@ export class GraphManager {
   public findPath(startId: string, targetId: string): PathStep[] | null {
     const startNode = this.nodes.get(startId);
     const targetNode = this.nodes.get(targetId);
-    if (!startNode || !targetNode) {
+    if (
+      !startNode ||
+      !targetNode ||
+      !this.isNodeSettled(startNode) ||
+      !this.isNodeSettled(targetNode)
+    ) {
       return null;
     }
 
@@ -182,7 +366,10 @@ export class GraphManager {
         return this.reconstructPath(startId, targetId, parent);
       }
 
-      const neighborGroups: Array<{ ids: Set<string> | undefined; type: EdgeType }> = [
+      const neighborGroups: Array<{
+        ids: Set<string> | undefined;
+        type: EdgeType;
+      }> = [
         { ids: this.physicalEdges.get(currentId), type: 'physical' },
         { ids: this.illusionEdges.get(currentId), type: 'illusion' },
       ];

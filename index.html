@@ -10,16 +10,25 @@
     <div id="app">
       <div id="canvas-container"></div>
 
-      <!-- 轻量原生 HTML/CSS 覆盖层 -->
+      <!-- 左上角：关卡信息与操作提示 -->
       <header class="hud-top-left">
-        <h1 class="hud-title">视觉错位解谜 Demo</h1>
-        <p class="hud-subtitle" id="phase-status">
-          Phase 2 · 节点图、BFS 寻路与调试可视化（点击方块移动 / 按 D 键开关调试图）
-        </p>
+        <div class="level-switcher" id="level-switcher"></div>
+        <h1 class="hud-title" id="level-title">视觉错位解谜 Demo</h1>
+        <p class="hud-subtitle" id="level-hint"></p>
+        <div class="hud-status-pill" id="illusion-status"></div>
       </header>
 
+      <!-- 右上角：机关控制、实验开关、调试与视角切换 -->
       <div class="hud-top-right">
+        <div class="hud-btn-group" id="mech-btn-group"></div>
+
         <div class="hud-btn-group">
+          <button id="btn-reset-level" class="hud-btn hud-btn-secondary" type="button">
+            <span>↺ 重置关卡</span>
+          </button>
+          <button id="btn-toggle-detector" class="hud-btn hud-btn-secondary" type="button">
+            <span id="detector-btn-label">判定：模式A(规则)</span>
+          </button>
           <button id="btn-toggle-debug" class="hud-btn hud-btn-secondary" type="button">
             <span class="btn-dot is-debug-off" id="debug-dot"></span>
             <span id="debug-btn-label">调试视图 (D)：关</span>
@@ -29,7 +38,38 @@
             <span id="camera-btn-label">切换至：自由透视上帝视角</span>
           </button>
         </div>
+
+        <div class="hud-btn-group">
+          <button id="btn-toggle-exp-orbit" class="hud-btn hud-btn-secondary" type="button">
+            <span class="btn-dot is-debug-off" id="exp-orbit-dot"></span>
+            <span id="exp-orbit-label">水平单轴旋转视角 (实验)：关</span>
+          </button>
+        </div>
+
+        <div class="hud-exp-panel is-hidden" id="exp-orbit-panel">
+          <span class="exp-label">方位角：<strong id="azimuth-value">45°</strong></span>
+          <input
+            id="azimuth-slider"
+            class="exp-slider"
+            type="range"
+            min="0"
+            max="360"
+            step="0.5"
+            value="45"
+          />
+          <button id="btn-reset-azimuth" class="hud-mini-btn" type="button">复位 45°</button>
+        </div>
+
         <div class="hud-hint" id="camera-hint">当前：正交等轴测视角（方位 45° / 俯仰 35.264°）</div>
+      </div>
+
+      <!-- 底部中央：通关提示浮窗 -->
+      <div class="goal-banner is-hidden" id="goal-banner">
+        <span class="goal-text" id="goal-text"></span>
+        <div class="goal-actions">
+          <button id="btn-goal-replay" class="hud-mini-btn" type="button">重玩本关</button>
+          <button id="btn-goal-next" class="hud-mini-btn is-primary" type="button">下一关 →</button>
+        </div>
       </div>
     </div>
     <script type="module" src="/src/main.ts"></script>

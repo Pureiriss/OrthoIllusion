@@ -1,0 +1,80 @@
+{
+  "id": "level2-double-elevation",
+  "name": "第 2 关 · 高低差错位阶梯",
+  "description": "进阶关卡：两级跨高度视觉错位（y=0 → y=2 → y=4），支持水平旋转视角实时 NDC 判定",
+  "hint": "依次旋转“低台石桥”与“高台石桥”对齐视觉通路；也可开启右侧“水平旋转实验”体验模式 B 实时投影判定",
+  "completionText": "恭喜通关第 2 关！您已跨越两重高低差错位空间，可切换透视视角俯瞰完整三维构造。",
+  "cameraTarget": { "x": 1.6, "y": 0.4, "z": 0.8 },
+  "orthoFrustumHeight": 13,
+  "start": { "x": -3, "y": 0, "z": 2 },
+  "goal": { "x": 12, "y": 4, "z": 5 },
+  "blocks": [
+    { "x": -3, "y": 0, "z": 2, "kind": "start", "walkable": true },
+    { "x": -2, "y": 0, "z": 2, "kind": "normal", "walkable": true },
+    { "x": -1, "y": 0, "z": 2, "kind": "normal", "walkable": true },
+
+    { "x": 5, "y": 2, "z": 4, "kind": "normal", "walkable": true },
+    { "x": 5, "y": 2, "z": 3, "kind": "normal", "walkable": true },
+    { "x": 5, "y": 2, "z": 2, "kind": "normal", "walkable": true },
+
+    { "x": 11, "y": 4, "z": 4, "kind": "normal", "walkable": true },
+    { "x": 12, "y": 4, "z": 4, "kind": "normal", "walkable": true },
+    { "x": 12, "y": 4, "z": 5, "kind": "goal", "walkable": true }
+  ],
+  "mechanisms": [
+    {
+      "id": "bridge-low",
+      "name": "低台石桥",
+      "pivot": { "x": 1, "y": 0, "z": 2 },
+      "axis": "y",
+      "initialAngleDeg": 0,
+      "blocks": [
+        { "x": 0, "y": 0, "z": -1, "kind": "normal", "walkable": true },
+        { "x": 0, "y": 0, "z": 0, "kind": "normal", "walkable": true },
+        { "x": 0, "y": 0, "z": 1, "kind": "normal", "walkable": true }
+      ]
+    },
+    {
+      "id": "bridge-high",
+      "name": "高台石桥",
+      "pivot": { "x": 7, "y": 2, "z": 2 },
+      "axis": "y",
+      "initialAngleDeg": 0,
+      "blocks": [
+        { "x": 0, "y": 0, "z": -1, "kind": "normal", "walkable": true },
+        { "x": 0, "y": 0, "z": 0, "kind": "normal", "walkable": true },
+        { "x": 0, "y": 0, "z": 1, "kind": "normal", "walkable": true }
+      ]
+    }
+  ],
+  "illusionRules": [
+    {
+      "id": "low-to-mid-90",
+      "mechanismId": "bridge-low",
+      "targetAngleDeg": 90,
+      "fromNodeId": "bridge-low:0,0,1",
+      "toNodeId": "5,2,4"
+    },
+    {
+      "id": "low-to-mid-270",
+      "mechanismId": "bridge-low",
+      "targetAngleDeg": 270,
+      "fromNodeId": "bridge-low:0,0,-1",
+      "toNodeId": "5,2,4"
+    },
+    {
+      "id": "high-to-top-90",
+      "mechanismId": "bridge-high",
+      "targetAngleDeg": 90,
+      "fromNodeId": "bridge-high:0,0,1",
+      "toNodeId": "11,4,4"
+    },
+    {
+      "id": "high-to-top-270",
+      "mechanismId": "bridge-high",
+      "targetAngleDeg": 270,
+      "fromNodeId": "bridge-high:0,0,-1",
+      "toNodeId": "11,4,4"
+    }
+  ]
+}

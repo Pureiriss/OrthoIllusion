@@ -1,7 +1,9 @@
 import type { PathStep, Vec3, WalkableNode } from '../types/level';
+import { computeIllusionSeam } from './illusionMath';
 
 const DEFAULT_MOVE_SPEED = 3.2; // 网格单位 / 秒
 const MIN_SEGMENT_LEN = 1e-5;
+const INV_SQRT3 = 1 / Math.sqrt(3);
 
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
@@ -15,9 +17,16 @@ function lerpVec3(a: Vec3, b: Vec3, t: number): Vec3 {
   };
 }
 
+interface IllusionTransition {
+  entryEdge: Vec3;
+  exitEdge: Vec3;
+  firstYawRad: number;
+  secondYawRad: number;
+}
+
 /**
  * 基于图节点与线性插值的角色移动控制器（严禁使用物理引擎）。
- * 预留跨错位边时的中点瞬移分段逻辑以支持 Phase 3。
+ * 走过错位边时，先走到当前方块边缘，在视觉重合中点瞬移到目标方块边缘，再走向目标中心。
  */
 export class CharacterController {
   private currentNodeId: string;
@@ -25,10 +34,14 @@ export class CharacterController {
   private facingYawRad = 0;
   private readonly moveSpeed: number;
 
+  // 正交相机朝向（从目标指向相机）
+  private viewDir: Vec3 = { x: INV_SQRT3, y: INV_SQRT3, z: INV_SQRT3 };
+
   private pathQueue: PathStep[] = [];
   private activeStep: PathStep | null = null;
+  private activeIllusion: IllusionTransition | null = null;
   private segmentStartPos: Vec3;
-  private segmentProgress = 0; // [0, 1]
+  private segmentProgress = 0;
   private segmentLength = 1;
 
   public onArrive?: (node: WalkableNode) => void;
@@ -40,12 +53,20 @@ export class CharacterController {
     this.moveSpeed = moveSpeed;
   }
 
+  public setViewDirection(dir: Vec3): void {
+    const len = Math.hypot(dir.x, dir.y, dir.z);
+    if (len > 1e-5) {
+      this.viewDir = { x: dir.x / len, y: dir.y / len, z: dir.z / len };
+    }
+  }
+
   public reset(startNode: WalkableNode): void {
     this.currentNodeId = startNode.id;
     this.position = { ...startNode.worldPos };
     this.segmentStartPos = { ...startNode.worldPos };
     this.pathQueue = [];
     this.activeStep = null;
+    this.activeIllusion = null;
     this.segmentProgress = 0;
     this.segmentLength = 1;
   }
@@ -74,9 +95,6 @@ export class CharacterController {
     return this.activeStep !== null || this.pathQueue.length > 0;
   }
 
-  /**
-   * 设置由 GraphManager.findPath 返回的路径。
-   */
   public setPath(steps: PathStep[]): void {
     if (steps.length <= 1) {
       if (!this.activeStep) {
@@ -85,7 +103,6 @@ export class CharacterController {
       return;
     }
 
-    // 跳过首元素（即当前锚点节点）
     this.pathQueue = steps.slice(1);
     if (!this.activeStep) {
       this.beginNextSegment();
@@ -118,6 +135,7 @@ export class CharacterController {
     const next = this.pathQueue.shift() ?? null;
     if (!next) {
       this.activeStep = null;
+      this.activeIllusion = null;
       return;
     }
 
@@ -125,20 +143,48 @@ export class CharacterController {
     this.segmentStartPos = { ...this.position };
     this.segmentProgress = 0;
 
-    const targetPos = next.node.worldPos;
-    const dx = targetPos.x - this.segmentStartPos.x;
-    const dy = targetPos.y - this.segmentStartPos.y;
-    const dz = targetPos.z - this.segmentStartPos.z;
+    const endPos = next.node.worldPos;
+    const dx = endPos.x - this.segmentStartPos.x;
+    const dy = endPos.y - this.segmentStartPos.y;
+    const dz = endPos.z - this.segmentStartPos.z;
 
-    // 错位边按单位步长估算耗时，物理边按实际欧氏距离
-    this.segmentLength =
-      next.edgeType === 'illusion'
-        ? 1
-        : Math.max(Math.hypot(dx, dy, dz), MIN_SEGMENT_LEN);
-
-    if (Math.hypot(dx, dz) > MIN_SEGMENT_LEN) {
-      this.facingYawRad = Math.atan2(dx, dz);
+    if (next.edgeType === 'illusion') {
+      this.activeIllusion = this.buildIllusionTransition(
+        this.segmentStartPos,
+        endPos
+      );
+      this.segmentLength = 1;
+      this.facingYawRad = this.activeIllusion.firstYawRad;
+    } else {
+      this.activeIllusion = null;
+      this.segmentLength = Math.max(Math.hypot(dx, dy, dz), MIN_SEGMENT_LEN);
+      if (Math.hypot(dx, dz) > MIN_SEGMENT_LEN) {
+        this.facingYawRad = Math.atan2(dx, dz);
+      }
     }
+  }
+
+  private buildIllusionTransition(
+    startPos: Vec3,
+    endPos: Vec3
+  ): IllusionTransition {
+    const seam = computeIllusionSeam(startPos, endPos, this.viewDir);
+    if (!seam.startDir || !seam.endDir) {
+      const fallbackYaw = this.facingYawRad;
+      return {
+        entryEdge: seam.entryEdge,
+        exitEdge: seam.exitEdge,
+        firstYawRad: fallbackYaw,
+        secondYawRad: fallbackYaw,
+      };
+    }
+
+    return {
+      entryEdge: seam.entryEdge,
+      exitEdge: seam.exitEdge,
+      firstYawRad: Math.atan2(seam.startDir.x, seam.startDir.z),
+      secondYawRad: Math.atan2(-seam.endDir.x, -seam.endDir.z),
+    };
   }
 
   private finishActiveSegment(): void {
@@ -147,6 +193,7 @@ export class CharacterController {
     this.currentNodeId = arrivedNode.id;
     this.position = { ...arrivedNode.worldPos };
     this.activeStep = null;
+    this.activeIllusion = null;
     this.segmentProgress = 0;
 
     if (this.pathQueue.length === 0 && this.onArrive) {
@@ -160,26 +207,16 @@ export class CharacterController {
     }
 
     const endPos = this.activeStep.node.worldPos;
-
-    // 物理边：标准线性插值
-    if (this.activeStep.edgeType !== 'illusion') {
+    if (this.activeStep.edgeType !== 'illusion' || !this.activeIllusion) {
       return lerpVec3(this.segmentStartPos, endPos, t);
     }
 
-    // 预留错位边（Phase 3）：前半段走向当前边缘，中点 t >= 0.5 瞬移到目标边缘再走向中心
-    const halfOffsetStart = {
-      x: (this.segmentStartPos.x + endPos.x) * 0.5,
-      y: this.segmentStartPos.y,
-      z: (this.segmentStartPos.z + endPos.z) * 0.5,
-    };
     if (t < 0.5) {
-      return lerpVec3(this.segmentStartPos, halfOffsetStart, t * 2);
+      this.facingYawRad = this.activeIllusion.firstYawRad;
+      return lerpVec3(this.segmentStartPos, this.activeIllusion.entryEdge, t * 2);
     }
-    const halfOffsetEnd = {
-      x: halfOffsetStart.x,
-      y: endPos.y,
-      z: halfOffsetStart.z,
-    };
-    return lerpVec3(halfOffsetEnd, endPos, (t - 0.5) * 2);
+
+    this.facingYawRad = this.activeIllusion.secondYawRad;
+    return lerpVec3(this.activeIllusion.exitEdge, endPos, (t - 0.5) * 2);
   }
 }
