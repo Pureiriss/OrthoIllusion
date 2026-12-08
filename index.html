@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Monument Valley — 视觉错位解谜 Demo</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <div id="canvas-container"></div>
+
+      <!-- 轻量原生 HTML/CSS 覆盖层 -->
+      <header class="hud-top-left">
+        <h1 class="hud-title">视觉错位解谜 Demo</h1>
+        <p class="hud-subtitle" id="phase-status">Phase 1 · 最小渲染骨架与双视角验证</p>
+      </header>
+
+      <div class="hud-top-right">
+        <button id="btn-toggle-camera" class="hud-btn" type="button">
+          <span class="btn-dot" id="camera-dot"></span>
+          <span id="camera-btn-label">切换至：自由透视上帝视角</span>
+        </button>
+        <div class="hud-hint" id="camera-hint">当前：正交等轴测视角（方位 45° / 俯仰 35.264°）</div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

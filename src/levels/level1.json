@@ -1,0 +1,38 @@
+{
+  "id": "phase1-platform",
+  "name": "Phase 1 · 5x5 基础测试平台",
+  "description": "用于验证等轴测正交相机与透视上帝视角切换的基础 5x5 整数网格平台",
+  "start": { "x": 0, "y": 0, "z": 0 },
+  "goal": { "x": 2, "y": 0, "z": 2 },
+  "blocks": [
+    { "x": -2, "y": 0, "z": -2, "kind": "normal", "walkable": true },
+    { "x": -1, "y": 0, "z": -2, "kind": "normal", "walkable": true },
+    { "x": 0, "y": 0, "z": -2, "kind": "normal", "walkable": true },
+    { "x": 1, "y": 0, "z": -2, "kind": "normal", "walkable": true },
+    { "x": 2, "y": 0, "z": -2, "kind": "normal", "walkable": true },
+
+    { "x": -2, "y": 0, "z": -1, "kind": "normal", "walkable": true },
+    { "x": -1, "y": 0, "z": -1, "kind": "normal", "walkable": true },
+    { "x": 0, "y": 0, "z": -1, "kind": "normal", "walkable": true },
+    { "x": 1, "y": 0, "z": -1, "kind": "normal", "walkable": true },
+    { "x": 2, "y": 0, "z": -1, "kind": "normal", "walkable": true },
+
+    { "x": -2, "y": 0, "z": 0, "kind": "normal", "walkable": true },
+    { "x": -1, "y": 0, "z": 0, "kind": "normal", "walkable": true },
+    { "x": 0, "y": 0, "z": 0, "kind": "start", "walkable": true },
+    { "x": 1, "y": 0, "z": 0, "kind": "normal", "walkable": true },
+    { "x": 2, "y": 0, "z": 0, "kind": "normal", "walkable": true },
+
+    { "x": -2, "y": 0, "z": 1, "kind": "normal", "walkable": true },
+    { "x": -1, "y": 0, "z": 1, "kind": "normal", "walkable": true },
+    { "x": 0, "y": 0, "z": 1, "kind": "normal", "walkable": true },
+    { "x": 1, "y": 0, "z": 1, "kind": "normal", "walkable": true },
+    { "x": 2, "y": 0, "z": 1, "kind": "normal", "walkable": true },
+
+    { "x": -2, "y": 0, "z": 2, "kind": "normal", "walkable": true },
+    { "x": -1, "y": 0, "z": 2, "kind": "normal", "walkable": true },
+    { "x": 0, "y": 0, "z": 2, "kind": "normal", "walkable": true },
+    { "x": 1, "y": 0, "z": 2, "kind": "normal", "walkable": true },
+    { "x": 2, "y": 0, "z": 2, "kind": "goal", "walkable": true }
+  ]
+}
