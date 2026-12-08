@@ -8,6 +8,15 @@ export interface GridCoord {
   z: number;
 }
 
+/**
+ * 连续 3D 坐标（用于节点顶面中心与角色插值位置）
+ */
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
 export type BlockKind = 'normal' | 'start' | 'goal' | 'decorative';
 
 export interface BlockDef extends GridCoord {
@@ -45,3 +54,27 @@ export interface LevelData {
  * 相机视角模式
  */
 export type CameraMode = 'orthographic' | 'perspective';
+
+/**
+ * 图节点与边类型（Phase 2 / Phase 3）
+ */
+export type EdgeType = 'physical' | 'illusion';
+
+export interface WalkableNode {
+  id: string;
+  gridCoord: GridCoord;
+  worldPos: Vec3;
+  kind: BlockKind;
+  mechanismId?: string;
+}
+
+export interface GraphEdge {
+  from: string;
+  to: string;
+  type: EdgeType;
+}
+
+export interface PathStep {
+  node: WalkableNode;
+  edgeType: EdgeType | null;
+}

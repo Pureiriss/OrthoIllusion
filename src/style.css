@@ -9,6 +9,8 @@
   --accent-hover: #2f5670;
   --dot-ortho: #3d8b7d;
   --dot-persp: #d97757;
+  --dot-debug-on: #16a34a;
+  --dot-debug-off: #94a3b8;
 }
 
 * {
@@ -68,6 +70,12 @@ body,
   z-index: 10;
 }
 
+.hud-btn-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .hud-btn {
   display: inline-flex;
   align-items: center;
@@ -105,6 +113,14 @@ body,
 
 .btn-dot.is-perspective {
   background: var(--dot-persp);
+}
+
+.btn-dot.is-debug-on {
+  background: var(--dot-debug-on);
+}
+
+.btn-dot.is-debug-off {
+  background: var(--dot-debug-off);
 }
 
 .hud-hint {

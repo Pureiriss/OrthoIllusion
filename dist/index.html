@@ -4,8 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Monument Valley — 视觉错位解谜 Demo</title>
-    <script type="module" crossorigin src="/assets/index-Dbg9TnCU.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-DGpRo3_b.css">
+    <script type="module" crossorigin src="/assets/index-DBKd4v7p.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-tH0V0Ses.css">
   </head>
   <body>
     <div id="app">
@@ -14,14 +14,22 @@
       <!-- 轻量原生 HTML/CSS 覆盖层 -->
       <header class="hud-top-left">
         <h1 class="hud-title">视觉错位解谜 Demo</h1>
-        <p class="hud-subtitle" id="phase-status">Phase 1 · 最小渲染骨架与双视角验证</p>
+        <p class="hud-subtitle" id="phase-status">
+          Phase 2 · 节点图、BFS 寻路与调试可视化（点击方块移动 / 按 D 键开关调试图）
+        </p>
       </header>
 
       <div class="hud-top-right">
-        <button id="btn-toggle-camera" class="hud-btn" type="button">
-          <span class="btn-dot" id="camera-dot"></span>
-          <span id="camera-btn-label">切换至：自由透视上帝视角</span>
-        </button>
+        <div class="hud-btn-group">
+          <button id="btn-toggle-debug" class="hud-btn hud-btn-secondary" type="button">
+            <span class="btn-dot is-debug-off" id="debug-dot"></span>
+            <span id="debug-btn-label">调试视图 (D)：关</span>
+          </button>
+          <button id="btn-toggle-camera" class="hud-btn" type="button">
+            <span class="btn-dot" id="camera-dot"></span>
+            <span id="camera-btn-label">切换至：自由透视上帝视角</span>
+          </button>
+        </div>
         <div class="hud-hint" id="camera-hint">当前：正交等轴测视角（方位 45° / 俯仰 35.264°）</div>
       </div>
     </div>
