@@ -183,7 +183,8 @@ body,
 }
 
 .exp-label {
-  min-width: 78px;
+  min-width: 118px;
+  white-space: nowrap;
 }
 
 .exp-slider {

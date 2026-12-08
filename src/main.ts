@@ -19,6 +19,30 @@ const CLICK_DRAG_THRESHOLD_PX = 6;
 const DRAG_RAD_PER_PIXEL = 0.011;
 const ORBIT_DEG_PER_PIXEL = 0.28;
 const SNAP_SPEED_RAD_PER_SEC = 10;
+const ISO_AZIMUTH_TARGET_DEG = 45;
+const AZIMUTH_DRAG_MAGNET_DEG = 2.2;
+const AZIMUTH_SHOULDER_DEG = 4.0;
+const AZIMUTH_RELEASE_SNAP_DEG = 5.5;
+const AZIMUTH_SNAP_SPEED_DEG_PER_SEC = 28;
+
+function shortestAngleDeltaDeg(fromDeg: number, toDeg: number): number {
+  return ((((toDeg - fromDeg) % 360) + 540) % 360) - 180;
+}
+
+function applyAzimuthMagneticDetent(rawDeg: number): number {
+  const delta = shortestAngleDeltaDeg(ISO_AZIMUTH_TARGET_DEG, rawDeg);
+  const absDelta = Math.abs(delta);
+  if (absDelta <= AZIMUTH_DRAG_MAGNET_DEG) {
+    return ISO_AZIMUTH_TARGET_DEG;
+  }
+  if (absDelta < AZIMUTH_SHOULDER_DEG) {
+    const t =
+      (absDelta - AZIMUTH_DRAG_MAGNET_DEG) /
+      (AZIMUTH_SHOULDER_DEG - AZIMUTH_DRAG_MAGNET_DEG);
+    return ISO_AZIMUTH_TARGET_DEG + delta * t;
+  }
+  return rawDeg;
+}
 
 const LEVELS: LevelData[] = [level1Json as LevelData, level2Json as LevelData];
 
@@ -48,6 +72,7 @@ interface DragState {
   startX: number;
   startY: number;
   lastX: number;
+  rawAzimuthDeg?: number;
   isHandleHit: boolean;
   activatedRotation: boolean;
 }
@@ -120,6 +145,7 @@ function bootstrap(): void {
 
   let hasReachedGoal = false;
   let experimentalOrbitEnabled = false;
+  let azimuthSnapTargetDeg: number | null = null;
   let dragState: DragState | null = null;
   let plainPointerDownPos: { x: number; y: number } | null = null;
 
@@ -170,7 +196,11 @@ function bootstrap(): void {
 
     const az = sceneManager.getOrthoAzimuthDeg();
     azimuthSlider.value = String(az);
-    azimuthValue.textContent = `${az.toFixed(1).replace(/\.0$/, '')}°`;
+    const isSnapped =
+      Math.abs(shortestAngleDeltaDeg(az, ISO_AZIMUTH_TARGET_DEG)) < 0.05;
+    azimuthValue.textContent = isSnapped
+      ? '45° (已磁吸)'
+      : `${az.toFixed(1).replace(/\.0$/, '')}°`;
     updateCameraHint();
   };
 
@@ -302,6 +332,7 @@ function bootstrap(): void {
     currentLevelIndex = index;
     currentLevel = LEVELS[index];
     hasReachedGoal = false;
+    azimuthSnapTargetDeg = null;
     dragState = null;
     plainPointerDownPos = null;
     targetRing.visible = false;
@@ -434,11 +465,23 @@ function bootstrap(): void {
   });
 
   azimuthSlider.addEventListener('input', () => {
-    applyOrthoAzimuth(Number(azimuthSlider.value));
+    azimuthSnapTargetDeg = null;
+    applyOrthoAzimuth(applyAzimuthMagneticDetent(Number(azimuthSlider.value)));
+  });
+
+  azimuthSlider.addEventListener('change', () => {
+    const az = sceneManager.getOrthoAzimuthDeg();
+    if (
+      Math.abs(shortestAngleDeltaDeg(az, ISO_AZIMUTH_TARGET_DEG)) <=
+      AZIMUTH_RELEASE_SNAP_DEG
+    ) {
+      azimuthSnapTargetDeg = ISO_AZIMUTH_TARGET_DEG;
+    }
   });
 
   resetAzimuthBtn.addEventListener('click', () => {
-    applyOrthoAzimuth(45);
+    azimuthSnapTargetDeg = null;
+    applyOrthoAzimuth(ISO_AZIMUTH_TARGET_DEG);
   });
 
   window.addEventListener('keydown', (event: KeyboardEvent) => {
@@ -524,11 +567,13 @@ function bootstrap(): void {
       experimentalOrbitEnabled &&
       sceneManager.getCameraMode() === 'orthographic'
     ) {
+      azimuthSnapTargetDeg = null;
       dragState = {
         kind: 'ortho-azimuth',
         startX: event.clientX,
         startY: event.clientY,
         lastX: event.clientX,
+        rawAzimuthDeg: sceneManager.getOrthoAzimuthDeg(),
         isHandleHit: false,
         activatedRotation: false,
       };
@@ -551,9 +596,10 @@ function bootstrap(): void {
         }
         if (dragState.activatedRotation) {
           const dx = event.clientX - dragState.lastX;
-          applyOrthoAzimuth(
-            sceneManager.getOrthoAzimuthDeg() - dx * ORBIT_DEG_PER_PIXEL
-          );
+          dragState.rawAzimuthDeg =
+            (dragState.rawAzimuthDeg ?? sceneManager.getOrthoAzimuthDeg()) -
+            dx * ORBIT_DEG_PER_PIXEL;
+          applyOrthoAzimuth(applyAzimuthMagneticDetent(dragState.rawAzimuthDeg));
           domElem.style.cursor = 'ew-resize';
         }
         dragState.lastX = event.clientX;
@@ -617,6 +663,14 @@ function bootstrap(): void {
         if (!currentDrag.activatedRotation) {
           const hitMesh = pickMesh(event.clientX, event.clientY);
           if (hitMesh) tryWalkToMesh(hitMesh);
+        } else {
+          const az = sceneManager.getOrthoAzimuthDeg();
+          if (
+            Math.abs(shortestAngleDeltaDeg(az, ISO_AZIMUTH_TARGET_DEG)) <=
+            AZIMUTH_RELEASE_SNAP_DEG
+          ) {
+            azimuthSnapTargetDeg = ISO_AZIMUTH_TARGET_DEG;
+          }
         }
         return;
       }
@@ -685,6 +739,19 @@ function bootstrap(): void {
       } else {
         state.currentAngleRad += Math.sign(diff) * maxStep;
         state.built.group.rotation[state.built.def.axis] = state.currentAngleRad;
+      }
+    }
+
+    if (azimuthSnapTargetDeg !== null) {
+      const currentAz = sceneManager.getOrthoAzimuthDeg();
+      const deltaAz = shortestAngleDeltaDeg(currentAz, azimuthSnapTargetDeg);
+      const maxStepAz = AZIMUTH_SNAP_SPEED_DEG_PER_SEC * deltaSec;
+      if (Math.abs(deltaAz) <= maxStepAz || Math.abs(deltaAz) < 0.05) {
+        const target = azimuthSnapTargetDeg;
+        azimuthSnapTargetDeg = null;
+        applyOrthoAzimuth(target);
+      } else {
+        applyOrthoAzimuth(currentAz + Math.sign(deltaAz) * maxStepAz);
       }
     }
 
