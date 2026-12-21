@@ -286,6 +286,7 @@ body,
   gap: 8px;
 }
 
+/* ===== 第 3 关双轴视角与响应式补充：画布触控、HUD 限宽、俯仰面板与禁用态 ===== */
 #canvas-container canvas { touch-action: none; outline: none; }
 .hud-top-left { max-width: min(40vw, 430px); pointer-events: none; }
 .level-tab { pointer-events: auto; }
@@ -293,6 +294,7 @@ body,
 .hud-hint { max-width: 100%; white-space: normal; }
 .exp-slider { accent-color: var(--accent); }
 #pitch-panel { background: rgba(242, 253, 249, .92); }
+/* 窄屏/低高度视口压缩 HUD 间距与字号，避免面板遮挡画布 */
 @media (max-height: 800px), (max-width: 1080px) {
   .hud-top-right { top: 10px; right: 12px; gap: 4px; }
   .hud-top-left { top: 10px; left: 12px; }
@@ -302,6 +304,7 @@ body,
   .exp-slider { width: 11vw; }
 }
 
+/* 不可操作阶段的机关按钮（第 3 关过场/非当前桥）显示禁用态 */
 .hud-btn:disabled, .hud-btn:disabled:hover {
   cursor: default;
   opacity: .65;

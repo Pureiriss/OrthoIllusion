@@ -71,6 +71,7 @@ export class CharacterController {
   /** 当前段长度（错位段固定为 1，用归一化进度控制中点瞬移） */
   private segmentLength = 1;
 
+  /** 每完成一段路径到达节点时触发，用于第 3 关点灯/回程等节点事件 */
   public onStep?: (from: string, node: WalkableNode) => void;
   /** 整条路径走完且到达节点时触发，用于终点判定与 HUD 更新 */
   public onArrive?: (node: WalkableNode) => void;

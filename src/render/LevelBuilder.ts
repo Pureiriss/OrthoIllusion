@@ -35,6 +35,7 @@ export interface BuiltLevel {
   blockMeshes: Map<string, THREE.Mesh>;
   mechanisms: Map<string, BuiltMechanism>;
   character: THREE.Group;
+  /** 第 3 关专属交互布景：起点门、金灯晶石与灯座光环 */
   fixtures?: ReturnType<typeof buildFixtures>;
 }
 
@@ -79,8 +80,15 @@ function createPaletteFromHex(hexStr: string): MonumentFacePalette {
   };
 }
 
-// 灯罩参与射线拾取，点击灯身与点击底座走到同一格。
+/**
+ * 为第 3 关构建交互布景：
+ * - gate：起点门框，完成回程并到达终点后隐藏；
+ * - beacon：金灯晶石，参与射线拾取（userData 指向灯座节点）；
+ * - halo：金灯底座光环，点灯后变色。
+ * 灯罩参与射线拾取，点击灯身与点击底座走到同一格。
+ */
 function buildFixtures(root: THREE.Group, lamp: GridCoord, start: GridCoord) {
+  // 起点门框：两根立柱 + 两根横梁，位于起点方块上方
   const gate = new THREE.Group();
   gate.position.set(start.x, start.y + 0.5, start.z + 0.5);
   const brass = new THREE.MeshBasicMaterial({ color: 0xc48c50 });
@@ -95,10 +103,12 @@ function buildFixtures(root: THREE.Group, lamp: GridCoord, start: GridCoord) {
     bar.position.y = y;
     gate.add(bar);
   }
+  // 金灯晶石：八面体悬浮在灯座上方，userData 复用节点的点击行走逻辑
   const beacon = new THREE.Mesh(new THREE.OctahedronGeometry(0.24),
     new THREE.MeshBasicMaterial({ color: 0xffae36 }));
   beacon.position.set(lamp.x, lamp.y + 0.91, lamp.z);
   beacon.userData = { nodeId: makeCoordKey(lamp), walkable: true };
+  // 灯座光环：水平放置的双面圆环，用于标识可点击的灯座位置
   const halo = new THREE.Mesh(new THREE.RingGeometry(0.28, 0.35, 32),
     new THREE.MeshBasicMaterial({ color: 0xffcf70, side: THREE.DoubleSide }));
   halo.rotation.x = -Math.PI / 2;
@@ -175,6 +185,7 @@ export class LevelBuilder {
     const character = this.createCharacterMesh(level.start);
     root.add(character);
 
+    // 4. 第 3 关专属布景（起点门、金灯晶石与光环）
     const fixtures = level.corridor ? buildFixtures(root, level.corridor.lamp, level.start) : undefined;
     return { root, blockMeshes, mechanisms, character, fixtures };
   }
@@ -246,6 +257,7 @@ export class LevelBuilder {
       interactiveMeshes.push(mesh);
     }
 
+    // 关卡可通过 hideHandle 隐藏轮轴把手（如第 3 关只允许拖拽/按钮旋转）
     const handleMeshes = mech.hideHandle ? [] : this.createRotaryHandle(mech.id, sharedResolution);
     for (const handle of handleMeshes) {
       group.add(handle);

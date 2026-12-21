@@ -132,7 +132,11 @@ export function computeIllusionSeam(
   };
 }
 
-/** 给定同一接缝的两个对应点，求正交相机从目标指向相机的候选角。 */
+/**
+ * 给定同一接缝的两个对应点，求正交相机从目标指向相机的候选角。
+ * 以较高点为基准确定视线方向，返回方位角（0~360°）与俯仰角（0~90°）；
+ * 两点在同一竖直线上时无法确定方位，返回 null。
+ */
 export function seamAngles(a: Vec3, b: Vec3) {
   const sign = b.y < a.y ? -1 : 1;
   const x = sign * (b.x - a.x);

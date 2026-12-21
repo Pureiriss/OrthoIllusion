@@ -55,6 +55,7 @@ export interface MechanismDef {
   blocks: BlockDef[];
   /** 初始角度，默认 0°，逻辑层会归一化到 90° 倍数 */
   initialAngleDeg?: number;
+  /** 是否隐藏轮轴把手；第 3 关的桥仅通过拖拽/按钮旋转 */
   hideHandle?: boolean;
 }
 
@@ -74,6 +75,7 @@ export interface IllusionRuleDef {
   toNodeId: string;
   /** 规则要求的相机方位角；省略时按标准等轴测 45° 处理 */
   cameraAzimuthDeg?: number;
+  /** 规则要求的相机俯仰角（度）；省略时按标准 35.264° 校验 */
   cameraElevationDeg?: number;
 }
 
@@ -95,7 +97,14 @@ export interface LevelData {
   enableHorizontalOrbit?: boolean;
   /** 水平旋转的磁吸目标角度列表 */
   magneticAzimuths?: number[];
+  /** 俯仰角磁吸目标角度列表（双轴关卡使用） */
   magneticElevations?: number[];
+  /**
+   * 第 3 关“错位回廊”配置：
+   * - lamp：金灯所在世界坐标；
+   * - outbound / inbound：去程与回程接缝的两端世界坐标；
+   * - returnAzimuth / returnElevation：回程要求的相机方位角与俯仰角。
+   */
   corridor?: {
     lamp: GridCoord;
     returnAzimuth: number;

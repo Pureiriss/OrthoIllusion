@@ -3,8 +3,9 @@
  * 职责：
  * - 初始化渲染、逻辑与可视化系统；
  * - 实现关卡加载/重置、HUD 同步；
- * - 处理 Pointer 事件：点击行走、机关拖拽/把手点击、水平单轴视角拖拽；
- * - 维护磁吸阻尼状态与主循环中的动画收敛（机关吸附、方位角吸附、角色更新）。
+ * - 处理 Pointer 事件：点击行走、机关拖拽/把手点击、正交视角双轴拖拽；
+ * - 维护磁吸阻尼状态与主循环中的动画收敛（机关吸附、方位角/俯仰角吸附、角色更新）；
+ * - 第 3 关额外维护错位回廊状态机（点灯、蓝桥折叠/金桥升起、门锁解除）。
  * 所有业务判定均委托给 core 层，本文件不直接修改图或渲染数据以外的逻辑状态。
  */
 import * as THREE from 'three';
@@ -217,8 +218,11 @@ function bootstrap(): void {
   let pickableMeshes: THREE.Mesh[] = [];
   const mechStates = new Map<string, MechanismAnimState>();
 
+  /** 第 3 关错位回廊状态机；其他关卡为 null */
   let corridor: Corridor | null = null;
+  /** 第 3 关当前拖拽轴：false 为水平方位角，true 为纵向俯仰角 */
   let vertical = false;
+  /** 俯仰角松手吸附目标（度）；null 表示无需吸附 */
   let pitchSnap: number | null = null;
   let hasReachedGoal = false;
   /** 水平单轴旋转实验是否开启（第 2 关默认开启，也可手动切换） */
@@ -285,7 +289,7 @@ function bootstrap(): void {
       mode === 'rule' ? '判定：模式A(规则)' : '判定：模式B(NDC投影)';
   };
 
-  /** 当前关卡的水平视角磁吸目标；未配置时回退为标准 45° */
+  /** 当前关卡的水平视角磁吸目标；第 3 关点灯后切换为回程方位角 */
   const getMagneticTargets = (): number[] =>
     corridor?.lit ? [corridor.returnAzimuth] :
     currentLevel.magneticAzimuths && currentLevel.magneticAzimuths.length > 0
@@ -294,7 +298,8 @@ function bootstrap(): void {
 
   /**
    * 同步实验水平旋转 HUD：
-   * 开关文案/状态点、面板显隐、滑块位置、方位角数值及“已磁吸”标记。
+   * 开关文案/状态点、面板显隐、滑块位置、方位角/俯仰角数值及“已磁吸”标记；
+   * 第 3 关用同一按钮切换水平/纵向旋转轴，并显示俯仰角面板。
    */
   const syncExpOrbitHud = (): void => {
     expOrbitLabel.textContent = experimentalOrbitEnabled
@@ -375,7 +380,7 @@ function bootstrap(): void {
   };
 
   /**
-   * 统一刷新管线：检测错位边 -> 写入图 -> 重建调试视图 -> 同步接缝发光 -> 更新状态栏。
+   * 统一刷新管线：检测错位边 -> 第 3 关按阶段过滤 -> 写入图 -> 重建调试视图 -> 同步接缝发光 -> 更新状态栏。
    * 任何影响机关角度/摄像机方位/关卡数据的操作都应调用本函数。
    */
   const refreshGraphAndIllusions = (): void => {
@@ -392,7 +397,7 @@ function bootstrap(): void {
 
   /**
    * 判断机关当前是否禁止旋转：
-   * 角色正在移动，或角色当前站在该机关的节点上时返回 true。
+   * 角色正在移动、角色当前站在该机关的节点上，或第 3 关处于过场/非当前可操作桥时返回 true。
    */
   const isMechanismBlocked = (mechanismId: string): boolean => {
     if (corridor && (corridor.shifting || corridor.activeBridge !== mechanismId)) return true;
@@ -472,7 +477,9 @@ function bootstrap(): void {
   };
 
   // 过场期间，两座桥都不参与寻路，动画落位后再同步整数网格。
+  // foldStart 记录蓝桥开始折叠时的角度，保证动画从当前姿态连续收起。
   let foldStart = 0;
+  /** 金灯点亮瞬间触发：收起蓝桥、复位拖拽轴并刷新 HUD/错位边 */
   const startShift = () => {
     if (!corridor) return;
     foldStart = mechStates.get('bridge')!.currentAngleRad;
@@ -485,6 +492,7 @@ function bootstrap(): void {
     refreshGraphAndIllusions();
   };
 
+  /** 每帧推进第 3 关过场：蓝桥折叠 90°，金桥从地下升起 3 格，结束后提交逻辑状态 */
   const updateShift = (dt: number) => {
     if (!corridor?.shifting) return;
     const { fold, lift } = corridor.advance(dt);
@@ -527,6 +535,7 @@ function bootstrap(): void {
   const loadLevel = (index: number): void => {
     currentLevelIndex = index;
     currentLevel = LEVELS[index];
+    // 第 3 关：创建错位回廊状态机，并锁定为实时投影判定（禁用模式切换按钮）
     corridor = currentLevel.corridor ? new Corridor(currentLevel.corridor) : null;
     vertical = false;
     pitchSnap = null;
@@ -587,6 +596,7 @@ function bootstrap(): void {
     characterController.setViewDirection(
       sceneManager.getOrthographicViewDirection()
     );
+    // 每到达一个节点推进回廊状态；首次到达金灯时触发蓝桥收起、金桥升起的过场
     characterController.onStep = (from, node) => {
       if (!corridor || !builtLevel?.fixtures) return;
       const wasLit = corridor.lit;
@@ -607,6 +617,7 @@ function bootstrap(): void {
     characterController.onArrive = (node) => {
       targetRing.visible = false;
       if (node.kind === 'goal') {
+        // 第 3 关必须先完成回程接缝；首次到达终点时解除门锁并隐藏起点门框
         if (corridor && !corridor.open) {
           if (!corridor.returned || !builtLevel?.fixtures) return;
           corridor.open = true;
@@ -633,12 +644,14 @@ function bootstrap(): void {
       });
     }
 
+    // 第 3 关金桥初始沉在 pivot 下方 3 格且不参与寻路，点灯过场中再升起
     if (corridor) {
       const gold = mechStates.get('return')!;
       gold.built.group.position.y = gold.built.def.pivot.y - 3;
       graphManager.setMechanismState('return', 0, false);
     }
     // 可拾取对象 = 全部方块网格 + 机关交互网格（含轮轴把手，去重）
+    // 第 3 关金灯晶石也参与拾取，点击灯身可沿路径走到灯座节点
     pickableMeshes = Array.from(builtLevel.blockMeshes.values());
     if (builtLevel.fixtures) pickableMeshes.push(builtLevel.fixtures.beacon);
     for (const builtMech of builtLevel.mechanisms.values()) {
@@ -691,6 +704,7 @@ function bootstrap(): void {
     refreshGraphAndIllusions();
   });
 
+  /** 忙碌状态：过场动画、角色移动、拖拽或视角松手吸附期间禁止新的交互 */
   const busy = () => !!corridor?.shifting || !!characterController?.isMoving() || !!dragState ||
     pitchSnap !== null || azimuthSnapTargetDeg !== null;
 
@@ -710,6 +724,7 @@ function bootstrap(): void {
 
   // ===== 右上角按钮 / 滑块 / 键盘事件绑定 =====
   // 开启实验开关时强制正交相机并切到投影判定；关闭时复位等轴测视角
+  // 第 3 关通过同一按钮在水平/纵向旋转轴间切换；其他关卡切换实验开关
   toggleExpOrbitBtn.addEventListener('click', () => {
     if (busy()) return;
     if (corridor) {
@@ -734,10 +749,12 @@ function bootstrap(): void {
     refreshGraphAndIllusions();
   });
 
+  /** 指定旋转轴的磁吸目标：俯仰角仅双轴关卡配置，第 3 关点灯后切换为回程俯仰角 */
   const targets = (pitch: boolean) => pitch
     ? (corridor?.lit ? [corridor.returnElevation] : currentLevel.magneticElevations ?? [])
     : getMagneticTargets();
 
+  /** 松手吸附：若当前角距离最近磁吸目标不超过 5.5° 且未重合，则安排主循环平滑收敛 */
   const releaseAxis = (pitch: boolean) => {
     const angle = pitch ? sceneManager.getElevationDeg() : sceneManager.getOrthoAzimuthDeg();
     const nearest = findNearestMagneticTarget(angle, targets(pitch));
@@ -773,6 +790,7 @@ function bootstrap(): void {
   });
 
   // 全局快捷键：D 切换调试视图，R 重置当前关卡；带修饰键的组合不拦截
+  // 第 3 关画布聚焦时额外支持 Tab 切轴、Space 复位视角、Esc 退出焦点
   window.addEventListener('keydown', (event: KeyboardEvent) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.target === domElem && corridor && sceneManager.getCameraMode() === 'orthographic') {
@@ -825,6 +843,7 @@ function bootstrap(): void {
     const targetNode = graphManager.getNode(nodeId);
     if (!targetNode || !graphManager.isNodeSettled(targetNode)) return;
 
+    // 过场/视角吸附期间禁止行走；第 3 关未点灯时门锁拦截直接点击终点
     if (busy() || (corridor && Array.from(mechStates.values()).some(m => m.snapTargetRad !== null))) return;
     if (corridor && !corridor.open && targetNode.kind === 'goal' && !corridor.lit) {
       updateStatusBanner('门已锁 · 请绕行至高台，先点亮金灯');
@@ -834,6 +853,7 @@ function bootstrap(): void {
     const allowIllusion = sceneManager.getCameraMode() === 'orthographic';
     const path = graphManager.findPath(originId, targetNode.id, allowIllusion);
     if (!path || path.length === 0) {
+      // 正交模式下不可达：第 3 关复用相机提示，第 2 关提示先走中台再调角
       if (allowIllusion) {
         updateStatusBanner(corridor ? '道路未通 · ' + cameraHint.textContent :
           currentLevelIndex === 1 ? '暂不可达 · 先在45°走到中台，再开启水平旋转并调至81.87°' : '暂不可达 · 请检查石桥与视角');
@@ -876,12 +896,14 @@ function bootstrap(): void {
    */
   domElem.addEventListener('pointerdown', (event: PointerEvent) => {
     if (event.button !== 0 || event.isPrimary === false || busy()) return;
+    // 第 3 关点击画布时先聚焦，以便接收 Tab/Space/Esc 快捷键
     if (corridor) domElem.focus();
     domElem.setPointerCapture(event.pointerId);
 
     const hitMesh = pickMesh(event.clientX, event.clientY);
     const mechanismId = hitMesh?.userData.mechanismId as string | undefined;
 
+    // 第 3 关只允许操作当前阶段的桥：未点灯锁蓝桥，点灯后锁金桥
     if (corridor && mechanismId && mechanismId !== corridor.activeBridge) {
       updateStatusBanner(corridor.lit ? '蓝桥已收起，请操作金桥' : '先点亮高台上的金灯');
       return;
@@ -933,12 +955,13 @@ function bootstrap(): void {
         event.clientY - dragState.startY
       );
 
-      // 水平单轴视角拖拽：向左拖动使方位角增大，并实时施加磁吸阻尼
+      // 水平/纵向视角拖拽：超过阈值后按当前轴累加角度并实时施加磁吸阻尼
       if (dragState.kind === 'ortho-azimuth') {
         if (!dragState.activatedRotation && totalDist >= CLICK_DRAG_THRESHOLD_PX) {
           dragState.activatedRotation = true;
         }
         if (dragState.activatedRotation) {
+          // 水平向左拖增大方位角；纵向向上拖抬高俯仰角，俯仰角限制在 10°~80°
           const delta = vertical ? dragState.lastY! - event.clientY : dragState.lastX - event.clientX;
           const previous = dragState.rawAngle ?? (vertical
             ? sceneManager.getElevationDeg() : sceneManager.getOrthoAzimuthDeg());
@@ -1085,9 +1108,10 @@ function bootstrap(): void {
   /**
    * 主循环回调（由 SceneManager 每帧在渲染前调用）：
    * 1. 机关吸附动画：以恒定角速度逼近目标，到达后提交逻辑状态并刷新图/错位边；
-   * 2. 方位角松手吸附：最短角差方向恒定速度逼近，到达后刷新相机与判定；
-   * 3. 接缝发光脉冲衰减；
-   * 4. 角色路径推进，并把逻辑位置/朝向同步到 Three.js 角色模型。
+   * 2. 方位角/俯仰角松手吸附：沿最短角差方向恒定速度逼近，到达后刷新相机与判定；
+   * 3. 第 3 关金灯晶石旋转/光环呼吸与蓝桥金桥过场动画；
+   * 4. 接缝发光脉冲衰减；
+   * 5. 角色路径推进，并把逻辑位置/朝向同步到 Three.js 角色模型。
    */
   sceneManager.start((deltaSec) => {
     // 1. 机关吸附动画
@@ -1127,6 +1151,7 @@ function bootstrap(): void {
       }
     }
 
+    // 3. 俯仰角松手吸附动画（双轴关卡）
     if (pitchSnap !== null) {
       const current = sceneManager.getElevationDeg();
       const step = AZIMUTH_SNAP_SPEED_DEG_PER_SEC * deltaSec;
@@ -1139,16 +1164,18 @@ function bootstrap(): void {
         applyAngle(current + Math.sign(delta) * step, true);
       }
     }
+    // 第 3 关金灯晶石缓慢自转、底座光环呼吸缩放
     if (builtLevel?.fixtures) {
       const { beacon, halo } = builtLevel.fixtures;
       beacon.rotation.y += deltaSec * 1.5;
       halo.scale.setScalar(1 + 0.1 * Math.sin(performance.now() * 0.004));
     }
+    // 推进第 3 关蓝桥收起 / 金桥升起过场
     updateShift(deltaSec);
-    // 3. 接缝发光：每帧推进时间与脉冲衰减
+    // 4. 接缝发光：每帧推进时间与脉冲衰减
     seamGlowVisualizer.update(deltaSec);
 
-    // 4. 角色：逻辑移动 -> 同步模型位置与朝向
+    // 5. 角色：逻辑移动 -> 同步模型位置与朝向
     if (characterController && builtLevel) {
       characterController.update(deltaSec);
       const pos = characterController.getPosition();
