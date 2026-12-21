@@ -1,3 +1,12 @@
+/**
+ * 应用入口与交互编排层。
+ * 职责：
+ * - 初始化渲染、逻辑与可视化系统；
+ * - 实现关卡加载/重置、HUD 同步；
+ * - 处理 Pointer 事件：点击行走、机关拖拽/把手点击、水平单轴视角拖拽；
+ * - 维护磁吸阻尼状态与主循环中的动画收敛（机关吸附、方位角吸附、角色更新）。
+ * 所有业务判定均委托给 core 层，本文件不直接修改图或渲染数据以外的逻辑状态。
+ */
 import * as THREE from 'three';
 import './style.css';
 import { CharacterController } from './core/CharacterController';
@@ -17,20 +26,35 @@ import { SceneManager } from './render/SceneManager';
 import { SeamGlowVisualizer } from './render/SeamGlowVisualizer';
 import type { CameraMode, IllusionDetectionMode, LevelData } from './types/level';
 
+/** 区分“点击”与“拖拽”的位移阈值（像素） */
 const CLICK_DRAG_THRESHOLD_PX = 6;
+/** 拖拽旋转机关：每像素弧度（约 0.63°/px） */
 const DRAG_RAD_PER_PIXEL = 0.011;
+/** 拖拽旋转正交视角：每像素角度（度） */
 const ORBIT_DEG_PER_PIXEL = 0.28;
+/** 机关松手后吸附到 90° 倍数的角速度（rad/s） */
 const SNAP_SPEED_RAD_PER_SEC = 10;
+/** 标准等轴测方位角目标（度） */
 const ISO_AZIMUTH_TARGET_DEG = 45;
+/** 方位角磁吸三段参数：小于 2.2° 直接吸附，2.2°~4.0° 阻尼过渡，松手 5.5° 内归位 */
 const AZIMUTH_DRAG_MAGNET_DEG = 2.2;
 const AZIMUTH_SHOULDER_DEG = 4.0;
 const AZIMUTH_RELEASE_SNAP_DEG = 5.5;
+/** 方位角松手吸附角速度（度/秒） */
 const AZIMUTH_SNAP_SPEED_DEG_PER_SEC = 28;
 
+/**
+ * 计算从 fromDeg 到 toDeg 的最短有符号角差，结果范围 (-180, 180]。
+ * 用于处理 0°/360° 环绕。
+ */
 function shortestAngleDeltaDeg(fromDeg: number, toDeg: number): number {
   return ((((toDeg - fromDeg) % 360) + 540) % 360) - 180;
 }
 
+/**
+ * 在所有磁吸目标中找出距离 deg 最近的一个，
+ * 返回目标角度、带符号差值（target - deg 的最短角）及绝对差值。
+ */
 function findNearestMagneticTarget(
   deg: number,
   targets: ReadonlyArray<number>
@@ -53,6 +77,13 @@ function findNearestMagneticTarget(
   return { target: bestTarget, delta: bestDelta, absDelta: bestAbs };
 }
 
+/**
+ * 对水平旋转拖拽施加磁吸阻尼（三段式）：
+ * - |Δ| <= 2.2°：直接锁到目标角；
+ * - 2.2° < |Δ| < 4.0°：按比例从目标角平滑过渡回原始角度（肩部阻尼）；
+ * - |Δ| >= 4.0°：不做任何修改。
+ * 返回值可直接传给 SceneManager.setOrthoAzimuthDeg。
+ */
 function applyAzimuthMagneticDetent(
   rawDeg: number,
   targets: ReadonlyArray<number>
@@ -70,8 +101,10 @@ function applyAzimuthMagneticDetent(
   return rawDeg;
 }
 
+/** 内置关卡列表：索引即 HUD 标签顺序 */
 const LEVELS: LevelData[] = [level1Json as LevelData, level2Json as LevelData, level3Json as LevelData];
 
+/** 创建点击行走目标提示环（水平放置，默认隐藏） */
 function createTargetRing(): THREE.Mesh {
   const geometry = new THREE.RingGeometry(0.24, 0.32, 24);
   geometry.rotateX(-Math.PI / 2);
@@ -86,24 +119,34 @@ function createTargetRing(): THREE.Mesh {
   return ring;
 }
 
+/** 单个机关在前端的动画状态：渲染角度、吸附目标 */
 interface MechanismAnimState {
   built: BuiltMechanism;
+  /** 当前渲染角度（弧度），拖动时实时修改 */
   currentAngleRad: number;
+  /** 松手后的吸附目标角度（弧度）；null 表示静止/拖动中 */
   snapTargetRad: number | null;
 }
 
+/** 统一的指针拖拽状态：机关旋转或水平单轴视角旋转二选一 */
 interface DragState {
   kind: 'mechanism' | 'ortho-azimuth';
   mechanismId?: string;
+  /** 按下位置，用于判断是否越过拖拽阈值 */
   startX: number;
   startY: number;
+  /** 上一次 move 的 X，用于计算增量 */
   lastX: number;
   lastY?: number;
+  /** 当前旋转轴未经磁吸的角度（度） */
   rawAngle?: number;
+  /** 是否命中机关轮轴把手：未拖动时抬起等同于 +90° 按钮 */
   isHandleHit: boolean;
+  /** 是否已超过拖拽阈值并真正开始旋转 */
   activatedRotation: boolean;
 }
 
+/** 获取必需 DOM 元素；缺失时立即抛错，避免后续空引用 */
 function getEl<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
   if (!el) {
@@ -112,6 +155,7 @@ function getEl<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
+/** 应用启动：绑定 HUD、构建场景与逻辑系统、注册交互与主循环 */
 function bootstrap(): void {
   const container = getEl<HTMLElement>('canvas-container');
   const levelSwitcher = getEl<HTMLElement>('level-switcher');
@@ -147,7 +191,7 @@ function bootstrap(): void {
   const goalReplayBtn = getEl<HTMLButtonElement>('btn-goal-replay');
   const goalNextBtn = getEl<HTMLButtonElement>('btn-goal-next');
 
-  // 核心系统实例
+  // ===== 核心系统实例（渲染 / 逻辑 / 判定 / 可视化）=====
   const sceneManager = new SceneManager(container);
   const levelBuilder = new LevelBuilder();
   const graphManager = new GraphManager();
@@ -165,7 +209,7 @@ function bootstrap(): void {
   const targetRing = createTargetRing();
   sceneManager.scene.add(targetRing);
 
-  // 当前关卡运行时状态
+  // ===== 当前关卡运行时状态 =====
   let currentLevelIndex = 0;
   let currentLevel: LevelData = LEVELS[0];
   let builtLevel: BuiltLevel | null = null;
@@ -177,11 +221,15 @@ function bootstrap(): void {
   let vertical = false;
   let pitchSnap: number | null = null;
   let hasReachedGoal = false;
+  /** 水平单轴旋转实验是否开启（第 2 关默认开启，也可手动切换） */
   let experimentalOrbitEnabled = false;
+  /** 方位角松手吸附目标（度）；null 表示无需吸附 */
   let azimuthSnapTargetDeg: number | null = null;
   let dragState: DragState | null = null;
+  /** 普通点击的按下位置，用于判断点击位移是否超过阈值 */
   let plainPointerDownPos: { x: number; y: number } | null = null;
 
+  /** 根据当前相机模式与实验开关刷新右上角相机提示文案 */
   const updateCameraHint = (): void => {
     const mode = sceneManager.getCameraMode();
     if (mode === 'perspective') {
@@ -212,6 +260,7 @@ function bootstrap(): void {
     }
   };
 
+  /** 同步相机切换按钮文案、状态点颜色与相机提示 */
   const syncCameraHud = (mode: CameraMode): void => {
     if (mode === 'orthographic') {
       cameraLabel.textContent = '切换至：自由透视上帝视角';
@@ -223,23 +272,30 @@ function bootstrap(): void {
     updateCameraHint();
   };
 
+  /** 同步调试视图按钮文案与状态点 */
   const syncDebugHud = (visible: boolean): void => {
     debugLabel.textContent = visible ? '调试视图 (D)：开' : '调试视图 (D)：关';
     debugDot.classList.toggle('is-debug-on', visible);
     debugDot.classList.toggle('is-debug-off', !visible);
   };
 
+  /** 同步判定模式按钮文案：模式 A（规则）/ 模式 B（NDC 投影） */
   const syncDetectorHud = (mode: IllusionDetectionMode): void => {
     detectorLabel.textContent =
       mode === 'rule' ? '判定：模式A(规则)' : '判定：模式B(NDC投影)';
   };
 
+  /** 当前关卡的水平视角磁吸目标；未配置时回退为标准 45° */
   const getMagneticTargets = (): number[] =>
     corridor?.lit ? [corridor.returnAzimuth] :
     currentLevel.magneticAzimuths && currentLevel.magneticAzimuths.length > 0
       ? currentLevel.magneticAzimuths
       : [ISO_AZIMUTH_TARGET_DEG];
 
+  /**
+   * 同步实验水平旋转 HUD：
+   * 开关文案/状态点、面板显隐、滑块位置、方位角数值及“已磁吸”标记。
+   */
   const syncExpOrbitHud = (): void => {
     expOrbitLabel.textContent = experimentalOrbitEnabled
       ? '水平单轴旋转视角 (实验)：开'
@@ -265,6 +321,11 @@ function bootstrap(): void {
     updateCameraHint();
   };
 
+  /**
+   * 刷新左上角状态胶囊。
+   * customWarning 优先显示（如禁止旋转提示）；
+   * 其次显示通关提示；否则显示各机关当前角度/旋转中状态及错位通道连通数量。
+   */
   const updateStatusBanner = (customWarning?: string): void => {
     if (customWarning) {
       illusionStatus.textContent = customWarning;
@@ -313,6 +374,10 @@ function bootstrap(): void {
     }
   };
 
+  /**
+   * 统一刷新管线：检测错位边 -> 写入图 -> 重建调试视图 -> 同步接缝发光 -> 更新状态栏。
+   * 任何影响机关角度/摄像机方位/关卡数据的操作都应调用本函数。
+   */
   const refreshGraphAndIllusions = (): void => {
     const links = illusionDetector.detect(graphManager);
     graphManager.setIllusionEdges(corridor ? corridor.filter(graphManager, links) : links);
@@ -325,6 +390,10 @@ function bootstrap(): void {
     updateStatusBanner();
   };
 
+  /**
+   * 判断机关当前是否禁止旋转：
+   * 角色正在移动，或角色当前站在该机关的节点上时返回 true。
+   */
   const isMechanismBlocked = (mechanismId: string): boolean => {
     if (corridor && (corridor.shifting || corridor.activeBridge !== mechanismId)) return true;
     if (!characterController) return false;
@@ -335,6 +404,12 @@ function bootstrap(): void {
     return currentNode?.mechanismId === mechanismId;
   };
 
+  /**
+   * 以 90° 为步长旋转机关（按钮/把手点击）。
+   * - 已被阻塞时仅提示不旋转；
+   * - 目标角基于“当前吸附目标或当前角”取最近 90° 倍数再加步长；
+   * - 立即标记机关未吸附并清空旧错位边，动画完成后由主循环提交逻辑状态。
+   */
   const rotateMechanismByStep = (mechanismId: string, stepDeg = 90): void => {
     const state = mechStates.get(mechanismId);
     if (!state) return;
@@ -356,6 +431,7 @@ function bootstrap(): void {
     refreshGraphAndIllusions();
   };
 
+  /** 按内置关卡数据重建左上角关卡标签页，当前关高亮 */
   const rebuildLevelTabs = (): void => {
     levelSwitcher.innerHTML = '';
     LEVELS.forEach((lvl, idx) => {
@@ -373,6 +449,7 @@ function bootstrap(): void {
     });
   };
 
+  /** 为当前关卡的每个机关生成“旋转 +90°”按钮 */
   const rebuildMechanismButtons = (): void => {
     mechBtnGroup.innerHTML = '';
     for (const [id, state] of mechStates.entries()) {
@@ -425,10 +502,12 @@ function bootstrap(): void {
     }
   };
 
+  /** 隐藏底部通关浮窗 */
   const hideGoalBanner = (): void => {
     goalBanner.classList.add('is-hidden');
   };
 
+  /** 显示通关浮窗：写入完成文案，非末关才显示“下一关”按钮 */
   const showGoalBanner = (): void => {
     goalText.textContent =
       currentLevel.completionText ?? `恭喜完成 ${currentLevel.name}！`;
@@ -437,6 +516,14 @@ function bootstrap(): void {
     goalBanner.classList.remove('is-hidden');
   };
 
+  /**
+   * 加载指定索引的关卡，完整流程：
+   * 1. 重置状态并释放旧场景；
+   * 2. 相机取景与判定模式（enableHorizontalOrbit -> 投影模式，否则规则模式）；
+   * 3. 构建场景与节点图、加载规则、创建角色；
+   * 4. 初始化机关动画状态与可拾取网格；
+   * 5. 更新 HUD 并刷新错位边/发光。
+   */
   const loadLevel = (index: number): void => {
     currentLevelIndex = index;
     currentLevel = LEVELS[index];
@@ -453,18 +540,21 @@ function bootstrap(): void {
     targetRing.visible = false;
     hideGoalBanner();
 
+    // 释放上一关场景资源
     if (builtLevel) {
       sceneManager.scene.remove(builtLevel.root);
       levelBuilder.disposeBuiltLevel(builtLevel);
       builtLevel = null;
     }
 
+    // 相机取景：按关卡配置设置目标点与视锥高度，并复位等轴测方位
     sceneManager.setLevelFraming(
       currentLevel.cameraTarget ?? { x: 0, y: 0, z: 0 },
       currentLevel.orthoFrustumHeight ?? 11
     );
     sceneManager.resetIsometricCamera();
 
+    // 判定模式：实验水平旋转关卡自动使用模式 B，其余使用模式 A
     experimentalOrbitEnabled = Boolean(currentLevel.enableHorizontalOrbit);
     if (experimentalOrbitEnabled) {
       sceneManager.setCameraMode('orthographic');
@@ -476,15 +566,18 @@ function bootstrap(): void {
     syncDetectorHud(illusionDetector.getMode());
     syncExpOrbitHud();
 
+    // 构建渲染对象并加入场景
     builtLevel = levelBuilder.build(
       currentLevel,
       sceneManager.viewportResolution
     );
     sceneManager.scene.add(builtLevel.root);
 
+    // 构建纯逻辑节点图并注入错位规则
     graphManager.buildFromLevel(currentLevel);
     illusionDetector.setRules(currentLevel.illusionRules ?? []);
 
+    // 起点必须存在于已吸附节点索引中
     const startNode = graphManager.getNodeAtCoord(currentLevel.start);
     if (!startNode) {
       throw new Error(`关卡 ${currentLevel.id} 起点不在可行走节点图中`);
@@ -510,6 +603,7 @@ function bootstrap(): void {
       updateCameraHint();
       updateStatusBanner();
     };
+    // 整条路径走完时回调：到达终点则标记通关并弹出浮窗
     characterController.onArrive = (node) => {
       targetRing.visible = false;
       if (node.kind === 'goal') {
@@ -526,6 +620,7 @@ function bootstrap(): void {
       }
     };
 
+    // 初始化机关渲染/吸附状态
     mechStates.clear();
     for (const [id, built] of builtLevel.mechanisms.entries()) {
       const initialRad = THREE.MathUtils.degToRad(
@@ -543,6 +638,7 @@ function bootstrap(): void {
       gold.built.group.position.y = gold.built.def.pivot.y - 3;
       graphManager.setMechanismState('return', 0, false);
     }
+    // 可拾取对象 = 全部方块网格 + 机关交互网格（含轮轴把手，去重）
     pickableMeshes = Array.from(builtLevel.blockMeshes.values());
     if (builtLevel.fixtures) pickableMeshes.push(builtLevel.fixtures.beacon);
     for (const builtMech of builtLevel.mechanisms.values()) {
@@ -598,6 +694,10 @@ function bootstrap(): void {
   const busy = () => !!corridor?.shifting || !!characterController?.isMoving() || !!dragState ||
     pitchSnap !== null || azimuthSnapTargetDeg !== null;
 
+  /**
+   * 应用正交方位角或俯仰角并联动全部依赖：
+   * 相机位姿 -> 角色接缝视线 -> HUD -> 错位边与发光重新判定。
+   */
   const applyAngle = (deg: number, pitch = false): void => {
     if (pitch) sceneManager.setElevationDeg(deg);
     else sceneManager.setOrthoAzimuthDeg(deg);
@@ -608,6 +708,8 @@ function bootstrap(): void {
     refreshGraphAndIllusions();
   };
 
+  // ===== 右上角按钮 / 滑块 / 键盘事件绑定 =====
+  // 开启实验开关时强制正交相机并切到投影判定；关闭时复位等轴测视角
   toggleExpOrbitBtn.addEventListener('click', () => {
     if (busy()) return;
     if (corridor) {
@@ -644,6 +746,7 @@ function bootstrap(): void {
     else azimuthSnapTargetDeg = nearest.target;
   };
 
+  // 两轴滑块共享磁吸与松手吸附逻辑
   for (const slider of [azimuthSlider, pitchSlider]) {
     const pitch = slider === pitchSlider;
     slider.addEventListener('input', () => {
@@ -669,6 +772,7 @@ function bootstrap(): void {
     domElem.focus();
   });
 
+  // 全局快捷键：D 切换调试视图，R 重置当前关卡；带修饰键的组合不拦截
   window.addEventListener('keydown', (event: KeyboardEvent) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.target === domElem && corridor && sceneManager.getCameraMode() === 'orthographic') {
@@ -686,13 +790,17 @@ function bootstrap(): void {
     }
   });
 
-  // 射线检测与交互
+  // ===== 射线检测与点击行走 =====
   const raycaster = new THREE.Raycaster();
   const ndcPointer = new THREE.Vector2();
   const domElem = sceneManager.renderer.domElement;
   domElem.tabIndex = 0;
   domElem.setAttribute('aria-label', '关卡画布，Tab切轴，空格复位，Esc退出');
 
+  /**
+   * 将客户端坐标转成 NDC，用当前活动相机对可拾取网格求交，返回最近的 Mesh。
+   * 透视/正交相机分别由 sceneManager.getActiveCamera() 提供。
+   */
   const pickMesh = (clientX: number, clientY: number): THREE.Mesh | null => {
     const rect = domElem.getBoundingClientRect();
     ndcPointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
@@ -702,6 +810,13 @@ function bootstrap(): void {
     return hits.length > 0 ? (hits[0].object as THREE.Mesh) : null;
   };
 
+  /**
+   * 尝试让角色走向被点击的方块：
+   * - 仅可行走且已吸附的节点有效；
+   * - 正交模式允许错位边，透视模式仅走物理边；
+   * - 若透视下仅靠错位边可达，给出切换视角提示；
+   * - 成功则隐藏通关浮窗、显示目标环（距离 > 1 段时）并设置路径。
+   */
   const tryWalkToMesh = (mesh: THREE.Mesh): void => {
     if (!characterController || !mesh.userData.walkable) return;
     const nodeId = mesh.userData.nodeId as string | undefined;
@@ -753,6 +868,12 @@ function bootstrap(): void {
     characterController.setPath(path);
   };
 
+  /**
+   * 指针按下：按优先级确定交互类型。
+   * 1. 命中机关（方块或轮轴把手）-> 机关旋转拖拽（透视模式下临时暂停 OrbitControls）；
+   * 2. 命中空白且实验水平旋转开启 -> 正交方位角拖拽；
+   * 3. 其余 -> 记录普通点击位置，等待抬起时判定是否行走。
+   */
   domElem.addEventListener('pointerdown', (event: PointerEvent) => {
     if (event.button !== 0 || event.isPrimary === false || busy()) return;
     if (corridor) domElem.focus();
@@ -800,6 +921,11 @@ function bootstrap(): void {
     plainPointerDownPos = { x: event.clientX, y: event.clientY };
   });
 
+  /**
+   * 指针移动：
+   * - 拖拽状态：超过 6px 阈值后开始旋转，并实时应用磁吸/渲染；
+   * - 非拖拽状态：根据悬停对象切换光标（把手 grab / 可行走 pointer / 实验模式 ew-resize）。
+   */
   domElem.addEventListener('pointermove', (event: PointerEvent) => {
     if (dragState) {
       const totalDist = Math.hypot(
@@ -807,6 +933,7 @@ function bootstrap(): void {
         event.clientY - dragState.startY
       );
 
+      // 水平单轴视角拖拽：向左拖动使方位角增大，并实时施加磁吸阻尼
       if (dragState.kind === 'ortho-azimuth') {
         if (!dragState.activatedRotation && totalDist >= CLICK_DRAG_THRESHOLD_PX) {
           dragState.activatedRotation = true;
@@ -826,6 +953,7 @@ function bootstrap(): void {
         return;
       }
 
+      // 机关拖拽：越过阈值时先检查阻塞，再标记未吸附并清除旧错位边
       const mechId = dragState.mechanismId!;
       const state = mechStates.get(mechId);
       if (!state) return;
@@ -872,6 +1000,12 @@ function bootstrap(): void {
     }
   });
 
+  /**
+   * 指针抬起/取消，按拖拽类型收尾：
+   * - 水平视角：若未拖动则视为点击行走；若拖动过则 5.5° 内安排松手吸附；
+   * - 机关：拖动过 -> 吸附到最近 90° 倍数；未拖动且命中把手 -> +90°；否则视为点击行走；
+   * - 普通点击：位移小于阈值才触发 tryWalkToMesh。
+   */
   const finishPointerInteraction = (event: PointerEvent): void => {
     if (event.isPrimary === false) return;
     if (event.type === 'pointercancel' && !dragState?.activatedRotation) {
@@ -888,9 +1022,11 @@ function bootstrap(): void {
 
       if (currentDrag.kind === 'ortho-azimuth') {
         if (!currentDrag.activatedRotation) {
+          // 未超过拖拽阈值：按点击处理，尝试走向命中对象
           const hitMesh = pickMesh(event.clientX, event.clientY);
           if (hitMesh) tryWalkToMesh(hitMesh);
         } else {
+          // 拖动松手：若接近某个磁吸目标则安排平滑吸附
           releaseAxis(vertical);
         }
         return;
@@ -901,6 +1037,7 @@ function bootstrap(): void {
       if (!state) return;
 
       if (currentDrag.activatedRotation) {
+        // 机关拖拽结束：目标角取最近 90° 倍数，主循环负责平滑吸附并在吸附后提交逻辑
         const snappedRad =
           Math.round(state.currentAngleRad / (Math.PI / 2)) * (Math.PI / 2);
         state.snapTargetRad = snappedRad;
@@ -908,8 +1045,10 @@ function bootstrap(): void {
       }
 
       if (currentDrag.isHandleHit) {
+        // 点击轮轴把手但不拖动：等同于 +90° 按钮
         rotateMechanismByStep(mechId, 90);
       } else {
+        // 点击机关方块本身但不拖动：当作普通行走点击
         const hitMesh = pickMesh(event.clientX, event.clientY);
         if (hitMesh) {
           tryWalkToMesh(hitMesh);
@@ -923,6 +1062,7 @@ function bootstrap(): void {
     const dy = event.clientY - plainPointerDownPos.y;
     plainPointerDownPos = null;
 
+    // 位移超过阈值视为拖拽（取消点击行走）
     if (Math.hypot(dx, dy) > CLICK_DRAG_THRESHOLD_PX) {
       return;
     }
@@ -936,13 +1076,21 @@ function bootstrap(): void {
   domElem.addEventListener('pointerup', finishPointerInteraction);
   domElem.addEventListener('pointercancel', finishPointerInteraction);
 
-  // 初始化并启动第 1 关
+  // ===== 初始化 HUD 并启动第 1 关 =====
   syncCameraHud(sceneManager.getCameraMode());
   syncDebugHud(debugVisualizer.isVisible());
   syncDetectorHud(illusionDetector.getMode());
   loadLevel(0);
 
+  /**
+   * 主循环回调（由 SceneManager 每帧在渲染前调用）：
+   * 1. 机关吸附动画：以恒定角速度逼近目标，到达后提交逻辑状态并刷新图/错位边；
+   * 2. 方位角松手吸附：最短角差方向恒定速度逼近，到达后刷新相机与判定；
+   * 3. 接缝发光脉冲衰减；
+   * 4. 角色路径推进，并把逻辑位置/朝向同步到 Three.js 角色模型。
+   */
   sceneManager.start((deltaSec) => {
+    // 1. 机关吸附动画
     for (const [mechId, state] of mechStates.entries()) {
       if (state.snapTargetRad === null) continue;
 
@@ -950,6 +1098,7 @@ function bootstrap(): void {
       const maxStep = SNAP_SPEED_RAD_PER_SEC * deltaSec;
 
       if (Math.abs(diff) <= maxStep || Math.abs(diff) < 1e-3) {
+        // 到达目标角：吸附完成，提交 90° 倍数角度到逻辑层（settled=true）
         state.currentAngleRad = state.snapTargetRad;
         state.snapTargetRad = null;
         state.built.group.rotation[state.built.def.axis] = state.currentAngleRad;
@@ -958,11 +1107,13 @@ function bootstrap(): void {
         graphManager.setMechanismState(mechId, snappedDeg, true);
         refreshGraphAndIllusions();
       } else {
+        // 未到达：按固定角速度向目标推进（仅更新渲染旋转，逻辑仍为未吸附）
         state.currentAngleRad += Math.sign(diff) * maxStep;
         state.built.group.rotation[state.built.def.axis] = state.currentAngleRad;
       }
     }
 
+    // 2. 方位角松手吸附动画
     if (azimuthSnapTargetDeg !== null) {
       const currentAz = sceneManager.getOrthoAzimuthDeg();
       const deltaAz = shortestAngleDeltaDeg(currentAz, azimuthSnapTargetDeg);
@@ -994,7 +1145,10 @@ function bootstrap(): void {
       halo.scale.setScalar(1 + 0.1 * Math.sin(performance.now() * 0.004));
     }
     updateShift(deltaSec);
+    // 3. 接缝发光：每帧推进时间与脉冲衰减
     seamGlowVisualizer.update(deltaSec);
+
+    // 4. 角色：逻辑移动 -> 同步模型位置与朝向
     if (characterController && builtLevel) {
       characterController.update(deltaSec);
       const pos = characterController.getPosition();

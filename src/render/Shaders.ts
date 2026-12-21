@@ -1,5 +1,13 @@
+/**
+ * 自定义 GLSL 着色器集合（不使用任何实时阴影或灯光对象）。
+ * 包含三类材质：
+ * 1. 方块：按世界法线分面赋色 + 局部/屏幕渐变；
+ * 2. 角色：半兰伯特分层 + Fresnel 边缘光；
+ * 3. 接缝发光：横向高斯衰减 + 纵向淡出 + 脉冲。
+ */
 import * as THREE from 'three';
 
+/** 方块六面调色板：top/left/right 对应 +Y/+Z/+X 面，back* 对应 -X/-Z，bottom 为 -Y */
 export interface MonumentFacePalette {
   top: number;
   left: number;
@@ -7,9 +15,11 @@ export interface MonumentFacePalette {
   backLeft: number;
   backRight: number;
   bottom: number;
+  /** 侧面/顶面渐变混合使用的色调 */
   gradientTint: number;
 }
 
+/** 内置调色板：普通、起点、终点、装饰、机关、轮轴把手 */
 export const BLOCK_PALETTES = {
   normal: {
     top: 0xfbf3ea,
@@ -67,6 +77,10 @@ export const BLOCK_PALETTES = {
   },
 } as const satisfies Record<string, MonumentFacePalette>;
 
+/**
+ * 方块顶点着色器：输出世界空间法线与局部坐标。
+ * 使用 mat3(modelMatrix) 变换法线：机关只做 90° 整数旋转，无缩放/非均匀变换。
+ */
 const MONUMENT_VERTEX_SHADER = /* glsl */ `
   varying vec3 vWorldNormal;
   varying vec3 vLocalPos;
@@ -78,6 +92,12 @@ const MONUMENT_VERTEX_SHADER = /* glsl */ `
   }
 `;
 
+/**
+ * 方块片元着色器：替代灯光/阴影的风格化明暗。
+ * - 用世界法线正负分量把 6 个面分别映射到调色板；
+ * - 侧面沿局部高度渐变，顶面沿屏幕垂直坐标渐变：
+ *   这样两块方块在错位接缝处无论深度差多少，左右两侧的颜色都能连续衔接。
+ */
 const MONUMENT_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uTopColor;
   uniform vec3 uLeftColor;
@@ -105,12 +125,14 @@ const MONUMENT_FRAGMENT_SHADER = /* glsl */ `
       wNeg.z * uBackRightColor +
       wNeg.y * uBottomColor;
 
-    // 侧面沿局部高度渐变，顶面沿屏幕垂直坐标渐变，保证错位接缝两侧色彩严丝合缝
+    // 侧面沿局部高度渐变（localGrad），顶面/底面沿屏幕垂直坐标渐变（screenGrad）
+    // sideWeight：侧面为 1，顶/底面为 0，用于在两种渐变间插值
     float localGrad = clamp(vLocalPos.y + 0.5, 0.0, 1.0);
     float screenGrad = clamp(gl_FragCoord.y / max(uResolution.y, 1.0), 0.0, 1.0);
     float sideWeight = clamp(1.0 - wPos.y - wNeg.y, 0.0, 1.0);
     float gradStrength = mix(0.11 * (1.0 - screenGrad), 0.18 * (1.0 - localGrad), sideWeight);
 
+    // 渐变强度向下增大：底部更偏 gradientTint、顶部更接近原面色
     vec3 finalColor = mix(faceColor, uGradientTint, gradStrength);
     gl_FragColor = vec4(finalColor, 1.0);
     #include <tonemapping_fragment>
@@ -118,6 +140,11 @@ const MONUMENT_FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
+/**
+ * 创建方块材质。
+ * polygonOffset 用于在方块与描边共面时轻微推开深度，避免 z-fighting。
+ * sharedResolution 为共享引用，窗口缩放时直接更新即可影响所有方块。
+ */
 export function createMonumentBlockMaterial(
   palette: MonumentFacePalette,
   sharedResolution: THREE.Vector2
@@ -141,6 +168,7 @@ export function createMonumentBlockMaterial(
   });
 }
 
+/** 角色顶点着色器：传递世界法线与世界空间观察方向（相机位置 - 顶点） */
 const CHARACTER_VERTEX_SHADER = /* glsl */ `
   varying vec3 vWorldNormal;
   varying vec3 vViewDir;
@@ -153,6 +181,11 @@ const CHARACTER_VERTEX_SHADER = /* glsl */ `
   }
 `;
 
+/**
+ * 角色片元着色器：
+ * - 固定方向光 + 半兰伯特，经 smoothstep 形成柔和的两段色；
+ * - Fresnel 项在轮廓处混入边缘光，使角色在浅色背景上更清晰。
+ */
 const CHARACTER_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uLitColor;
   uniform vec3 uShadowColor;
@@ -179,6 +212,7 @@ const CHARACTER_FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
+/** 创建角色着色材质：litHex 受光色、shadowHex 背光色、rimHex 轮廓光色 */
 export function createCharacterShaderMaterial(
   litHex: number,
   shadowHex: number,
@@ -195,6 +229,7 @@ export function createCharacterShaderMaterial(
   });
 }
 
+/** 接缝发光平面顶点着色器：直接传递 UV 供片元做高斯条带衰减 */
 const SEAM_GLOW_VERTEX_SHADER = /* glsl */ `
   varying vec2 vUv;
 
@@ -204,6 +239,12 @@ const SEAM_GLOW_VERTEX_SHADER = /* glsl */ `
   }
 `;
 
+/**
+ * 接缝发光片元着色器。
+ * - vUv.x 横向：以 0.5 为中心的高斯条带（中部最亮、两侧衰减）；
+ * - vUv.y 纵向：sin 曲线使两端收尖；
+ * - 基础微光 + sin 呼吸 + uPulse 脉冲共同决定透明度。
+ */
 const SEAM_GLOW_FRAGMENT_SHADER = /* glsl */ `
   uniform float uTime;
   uniform float uPulse;
@@ -229,6 +270,10 @@ const SEAM_GLOW_FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
+/**
+ * 创建接缝发光材质。
+ * 透明且关闭深度写入，renderOrder 由 SeamGlowVisualizer 设置为 4。
+ */
 export function createSeamGlowMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     vertexShader: SEAM_GLOW_VERTEX_SHADER,

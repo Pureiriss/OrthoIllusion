@@ -1,3 +1,11 @@
+/**
+ * 视觉错位边判定器（纯逻辑，不持有场景对象）。
+ *
+ * 支持两种模式：
+ * - `rule`（模式 A）：机关旋转到规则指定角度，且相机方位角匹配时输出预设错位边；
+ * - `projection`（模式 B）：把已吸附节点顶面的四条基本边投影到 NDC 屏幕空间，
+ *   要求共线双端点重合、两方块位于接缝异侧、且无前景侧面遮挡，自动发现错位边。
+ */
 import * as THREE from 'three';
 import type {
   IllusionDetectionMode,
@@ -13,9 +21,15 @@ import { type GraphManager, normalizeAngleDeg } from './GraphManager';
  * 约对应 0.065 网格单位（±1.2° 视角对齐容差），既顺滑可对准又杜绝明显错位误连。
  */
 const DEFAULT_NDC_EPSILON = 0.011;
+/** 标准等轴测方位角，规则未显式指定 cameraAzimuthDeg 时使用 */
 const STANDARD_ISO_AZIMUTH_DEG = 45;
+/** 模式 A 允许的相机方位角偏差（度） */
 const RULE_AZIMUTH_TOLERANCE_DEG = 1.5;
 
+/**
+ * 方块顶面某条基本边的局部定义。
+ * dir 为边从 c1 指向 c2 的方向（用于深度遮挡符号判断），c1/c2 为相对节点中心的端点偏移。
+ */
 interface EdgeDefinition {
   dir: Vec3;
   c1: Vec3;
@@ -45,22 +59,31 @@ const CARDINAL_EDGES: ReadonlyArray<EdgeDefinition> = [
   },
 ];
 
+/** 判定器初始化配置 */
 export interface IllusionDetectorConfig {
+  /** 初始判定模式 */
   mode: IllusionDetectionMode;
+  /** 模式 A 使用的规则列表 */
   rules: IllusionRuleDef[];
+  /** 正交相机；模式 B 投影与模式 A 方位判断都需要 */
   orthoCamera?: THREE.OrthographicCamera;
+  /** 可覆盖默认 NDC 容差 */
   ndcEpsilon?: number;
 }
 
+/** NDC 屏幕平面上的二维点 */
 interface ScreenPoint {
   x: number;
   y: number;
 }
 
+/** 一条基本边投影到屏幕后的信息（端点与中点） */
 interface ProjectedEdge {
+  /** 世界空间边方向，用于遮挡符号判断 */
   dir: Vec3;
   c1: ScreenPoint;
   c2: ScreenPoint;
+  /** 接缝中点，用于异侧判断 */
   mid: ScreenPoint;
 }
 
@@ -86,22 +109,27 @@ export class IllusionDetector {
     this.ndcEpsilon = config.ndcEpsilon ?? DEFAULT_NDC_EPSILON;
   }
 
+  /** 切换判定模式（A 规则 / B 投影）；切换后需由调用方刷新图与可视化 */
   public setMode(mode: IllusionDetectionMode): void {
     this.mode = mode;
   }
 
+  /** 获取当前判定模式 */
   public getMode(): IllusionDetectionMode {
     return this.mode;
   }
 
+  /** 替换当前关卡的错位规则表 */
   public setRules(rules: IllusionRuleDef[]): void {
     this.rules = rules;
   }
 
+  /** 注入/替换正交相机（用于方位角与 NDC 投影） */
   public setCamera(orthoCamera: THREE.OrthographicCamera): void {
     this.orthoCamera = orthoCamera;
   }
 
+  /** 按当前模式检测全部错位边；返回空数组表示当前无连通 */
   public detect(graph: GraphManager): IllusionEdgeLink[] {
     if (this.mode === 'projection') {
       return this.detectByProjection(graph);
@@ -159,6 +187,10 @@ export class IllusionDetector {
     return links;
   }
 
+  /**
+   * 由正交相机世界朝向反算水平方位角（度，范围 0~360）。
+   * 相机朝向指向场景，取反得到“目标指向相机”的水平分量后使用 atan2(vx, vz)。
+   */
   private getCameraAzimuthDeg(): number {
     if (!this.orthoCamera) return STANDARD_ISO_AZIMUTH_DEG;
     this.orthoCamera.getWorldDirection(this.scratchDir);
@@ -168,7 +200,11 @@ export class IllusionDetector {
   }
 
   /**
-   * 模式 B：正交相机 NDC 2D 投影共线边缘判定
+   * 模式 B：正交相机 NDC 2D 投影共线边缘判定。
+   * 流程：
+   * 1. 计算各向同性投影所需的视口纵横比；
+   * 2. 将所有已吸附节点中心与四条基本边端点投影到 NDC；
+   * 3. 两两测试（跳过物理相邻与距离过近者），执行共线、异侧、遮挡校验。
    */
   public detectByProjection(graph: GraphManager): IllusionEdgeLink[] {
     if (!this.orthoCamera) {
@@ -188,15 +224,18 @@ export class IllusionDetector {
     const frustumH = Math.max(this.orthoCamera.top - this.orthoCamera.bottom, 1e-5);
     const aspect = frustumW / frustumH;
 
+    // 未吸附的机关节点不参与投影，避免旋转过程中产生闪烁错位边
     const nodes = graph.getSettledNodes();
     const projectedCenters = new Map<string, ScreenPoint>();
     const projectedEdges = new Map<string, ProjectedEdge[]>();
 
     for (const node of nodes) {
+      // 节点中心用于“异侧”判断
       projectedCenters.set(
         node.id,
         this.projectIsotropicPoint(node.worldPos, aspect)
       );
+      // 顶面四条基本边的两端点投影，node.worldPos 已是方块顶面中心（gridY + 0.5）
       projectedEdges.set(
         node.id,
         CARDINAL_EDGES.map((edgeDef) => {
@@ -231,10 +270,12 @@ export class IllusionDetector {
       const a = nodes[i];
       for (let j = i + 1; j < nodes.length; j++) {
         const b = nodes[j];
+        // 物理相邻的方块已有正常通路，无需重复建错位边
         if (graph.hasPhysicalEdge(a.id, b.id)) {
           continue;
         }
 
+        // 距离过近（如机关旋转途中扫过的同层位置）不作为错位通道
         const dist3D = Math.hypot(
           b.worldPos.x - a.worldPos.x,
           b.worldPos.y - a.worldPos.y,
@@ -263,6 +304,14 @@ export class IllusionDetector {
     return links;
   }
 
+  /**
+   * 判断两节点是否存在一条“视觉上可跨越”的共享边。
+   * 需同时满足三项约束，缺一不可：
+   * - 深度遮挡：边方向的深度分量与两节点深度差同号，保证远景方块顶面朝向相机、
+   *   不会被前景方块的侧壁挡住；
+   * - 双端点重合：两条边的两个端点分别重合（允许端点顺序交换）；
+   * - 异侧：两方块中心必须位于接缝中点的两侧。
+   */
   private hasAlignedSharedEdge(
     a: WalkableNode,
     b: WalkableNode,
@@ -272,6 +321,7 @@ export class IllusionDetector {
     edgesB: ProjectedEdge[],
     viewDir: Vec3
   ): boolean {
+    // 两节点的世界位移在视线（目标 -> 相机）上的投影，正值表示 b 比 a 更靠近相机
     const diffWorld: Vec3 = {
       x: b.worldPos.x - a.worldPos.x,
       y: b.worldPos.y - a.worldPos.y,
@@ -321,6 +371,7 @@ export class IllusionDetector {
 
   /**
    * 通过正交相机投影至 NDC [-1, 1] 并按视口纵横比消除 X/Y 尺度畸变。
+   * 非正方形视口下 NDC 的 x/y 单位长度不同，因此 x 乘以 aspect 统一为各向同性平面。
    */
   private projectIsotropicPoint(pos: Vec3, aspect: number): ScreenPoint {
     this.scratchVec.set(pos.x, pos.y, pos.z).project(this.orthoCamera!);
@@ -330,6 +381,7 @@ export class IllusionDetector {
     };
   }
 
+  /** 计算两个各向同性屏幕点之间的欧氏距离 */
   private screenDistance(a: ScreenPoint, b: ScreenPoint): number {
     return Math.hypot(a.x - b.x, a.y - b.y);
   }
