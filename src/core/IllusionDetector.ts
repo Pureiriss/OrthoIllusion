@@ -144,6 +144,7 @@ export class IllusionDetector {
     const currentAzimuth = this.orthoCamera
       ? this.getCameraAzimuthDeg()
       : STANDARD_ISO_AZIMUTH_DEG;
+    // 俯仰角由相机世界朝向反算（视线向下时 y 分量为负）
     const pitch = this.orthoCamera
       ? THREE.MathUtils.radToDeg(Math.asin(-this.orthoCamera.getWorldDirection(this.scratchDir).y))
       : 35.264;
@@ -155,6 +156,7 @@ export class IllusionDetector {
       const azDiff = Math.abs(
         ((((currentAzimuth - requiredAzimuth) % 360) + 540) % 360) - 180
       );
+      // 规则可额外指定 cameraElevationDeg；未指定时按标准 35.264° 校验
       if (this.orthoCamera && Math.abs(pitch - (rule.cameraElevationDeg ?? 35.264)) > 1.5) continue;
       if (azDiff > RULE_AZIMUTH_TOLERANCE_DEG) {
         continue;

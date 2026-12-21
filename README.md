@@ -55,23 +55,23 @@ src/
 ├── types/
 │   └── level.ts                 # 关卡 JSON、机关、图节点、错位规则与回廊类型定义
 ├── core/                        # 纯逻辑层（不依赖渲染场景）
-│   ├── GraphManager.ts          # 节点图管理、整数 90° 机关变换、门锁、BFS 寻路
+│   ├── GraphManager.ts          # 节点图管理、整数 90° 机关变换、门锁与 BFS 寻路
 │   ├── IllusionDetector.ts      # 模式 A（规则）与模式 B（NDC 投影）错位判定器
 │   ├── CharacterController.ts   # 基于图节点与线性插值的角色控制、中点瞬移与单步回调
-│   ├── Corridor.ts              # 第 3 关状态机（点灯过场、双桥切换、世界坐标接缝过滤）
-│   └── illusionMath.ts          # 视平面接缝方向、边缘中点与接缝候选角度计算（seamAngles）
+│   ├── Corridor.ts              # 第 3 关错位回廊状态机（点灯过场、双桥切换、阶段过滤）
+│   └── illusionMath.ts          # 视平面接缝方向、边缘中点与接缝角度计算（seamAngles）
 ├── render/                      # Three.js 渲染层
-│   ├── SceneManager.ts          # 正交等轴测/透视相机切换、双轴旋转与视口同步
-│   ├── LevelBuilder.ts          # 解析关卡 JSON 生成方块、可旋转机关组、灯座/门与角色模型
+│   ├── SceneManager.ts          # 正交双轴/透视相机切换、旋转与视口同步
+│   ├── LevelBuilder.ts          # 解析关卡 JSON 生成方块、机关组、角色与第 3 关布景（门/金灯/光环）
 │   ├── Shaders.ts               # 自定义 GLSL 风格化方块、角色与接缝发光着色器
 │   ├── SeamGlowVisualizer.ts    # 错位边连通瞬间的接缝脉冲发光反馈
 │   └── DebugVisualizer.ts       # 3D 调试视图（绿线=物理边，红线=错位边）
 └── levels/
     ├── level1.json              # 第 1 关：旋转桥梁错位（45° 视角跨越 y=0 → y=3）
     ├── level2.json              # 第 2 关：变角错位阶梯（45° 与 81.87° 双方位角错位）
-    └── level3.json              # 第 3 关：错位回廊（双轴视角、双桥阶段切换与门锁）
+    └── level3.json              # 第 3 关：错位回廊（双轴视角、双桥点灯过场与门锁）
 tests/
-└── corridor.ts                  # 第 3 关逻辑层 Node 验证脚本（双桥向、双轴对齐、门锁、路径）
+└── corridor.ts                  # 第 3 关回归测试（双轴对齐、桥向、过场、门锁与寻路）
 ```
 
 ---

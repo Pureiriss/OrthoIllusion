@@ -3,7 +3,7 @@
  * 职责：
  * - 创建渲染器（MSAA、sRGB、禁用 ShadowMap）；
  * - 维护正交等轴测相机与自由透视相机，并支持一键切换；
- * - 支持正交相机水平单轴旋转（固定俯仰角 arctan(1/√2)）；
+ * - 支持正交相机水平/纵向双轴旋转（默认俯仰角 arctan(1/√2)）；
  * - 统一驱动 requestAnimationFrame 主循环与窗口缩放适配。
  */
 import * as THREE from 'three';
@@ -32,6 +32,7 @@ export class SceneManager {
   private container: HTMLElement;
   /** 当前活动相机模式，默认正交 */
   private mode: CameraMode = 'orthographic';
+  /** 正交相机当前俯仰角（弧度），默认标准等轴测；第 3 关可动态调整 */
   private elevation = ISO_ELEVATION_RAD;
   /** 正交相机当前水平方位角（度，0~360） */
   private orthoAzimuthDeg = DEFAULT_ISO_AZIMUTH_DEG;
@@ -137,7 +138,7 @@ export class SceneManager {
   }
 
   /**
-   * 水平单轴旋转正交相机（保持俯仰角 35.264° 不变）。
+   * 水平单轴旋转正交相机（保持当前俯仰角不变，标准关卡为 35.264°）。
    * 传入角度会被环绕到 [0, 360)。
    */
   public setOrthoAzimuthDeg(azimuthDeg: number): void {
@@ -151,10 +152,16 @@ export class SceneManager {
     return this.orthoAzimuthDeg;
   }
 
+  /**
+   * 获取正交相机当前俯仰角（度），供双轴磁吸与 HUD 显示使用。
+   */
   public getElevationDeg(): number {
     return THREE.MathUtils.radToDeg(this.elevation);
   }
 
+  /**
+   * 设置正交相机俯仰角（度），限制在 10°~80° 之间，避免俯视/仰视退化。
+   */
   public setElevationDeg(deg: number): void {
     this.elevation = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(deg, 10, 80));
     this.updateOrthographicPose();

@@ -91,8 +91,10 @@ interface MechanismState {
  * 严格保持纯逻辑层，不依赖 Three.js 渲染对象。
  */
 export class GraphManager {
+  /** 第 3 关的门锁：禁用起点与终点之间的一步物理捷径，完成回程后解除 */
   private gate: [string, string] | null = null;
 
+  /** 解除起点/终点门锁并重建物理邻接边（第 3 关完成回程后调用） */
   public openGate(): void {
     this.gate = null;
     this.rebuildCoordLookupAndPhysicalEdges();
@@ -108,6 +110,7 @@ export class GraphManager {
    * 根据关卡 JSON 重建静态与机关节点图，并自动计算物理相邻边。
    */
   public buildFromLevel(level: LevelData): void {
+    // 带 corridor 配置的关卡启用门锁：先阻断起点与终点之间的直接物理边
     this.gate = level.corridor && level.goal
       ? [makeCoordKey(level.start), makeCoordKey(level.goal)] : null;
     this.nodes.clear();
@@ -284,6 +287,7 @@ export class GraphManager {
       for (let j = i + 1; j < activeNodes.length; j++) {
         const b = activeNodes[j];
         // 每次机关落位都会重建物理边，不能只在初次加载时删边。
+        // 门锁生效期间跳过起点/终点之间的边，避免一步绕过关卡流程。
         if (this.gate?.includes(a.id) && this.gate.includes(b.id)) continue;
         if (this.isPhysicallyAdjacent(a, b)) {
           this.addUndirectedEdge(this.physicalEdges, a.id, b.id);
