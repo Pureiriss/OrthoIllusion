@@ -1,3 +1,10 @@
+/**
+ * 关卡场景构建器：把关卡 JSON 转成 Three.js 展示对象。
+ * - 静态方块直接放在世界坐标；
+ * - 机关方块放在以 pivot 为原点的 Group 下，使用局部坐标，旋转整个 Group 即可绕轴转动；
+ * - 同时生成目标祭坛标记、可交互轮轴把手与角色模型；
+ * - 场景层不负责寻路，只提供 userData（nodeId/mechanismId/isHandle/walkable）供交互层使用。
+ */
 import * as THREE from 'three';
 import type {
   BlockDef,
@@ -14,6 +21,7 @@ import {
   createMonumentBlockMaterial,
 } from './Shaders';
 
+/** 已构建的机关：def 用于逻辑，group 用于旋转动画，interactiveMeshes 用于射线拾取 */
 export interface BuiltMechanism {
   def: MechanismDef;
   group: THREE.Group;
@@ -21,6 +29,7 @@ export interface BuiltMechanism {
   interactiveMeshes: THREE.Mesh[];
 }
 
+/** 单个关卡构建结果：root 可直接加入场景，blockMeshes/character 供每帧同步 */
 export interface BuiltLevel {
   root: THREE.Group;
   blockMeshes: Map<string, THREE.Mesh>;
@@ -28,9 +37,12 @@ export interface BuiltLevel {
   character: THREE.Group;
 }
 
+/** 静态方块描边色：暖灰 */
 const STATIC_EDGE_COLOR = 0xa89689;
+/** 机关方块描边色：蓝灰，用于视觉区分可旋转对象 */
 const MECHANISM_EDGE_COLOR = 0x7392aa;
 
+/** 校验坐标三个分量均为整数，否则抛出带上下文的错误，从源头杜绝浮点漂移 */
 function assertIntegerCoord(coord: GridCoord, context: string): void {
   if (
     !Number.isInteger(coord.x) ||
@@ -43,6 +55,10 @@ function assertIntegerCoord(coord: GridCoord, context: string): void {
   }
 }
 
+/**
+ * 由单个十六进制基色派生六面调色板。
+ * 顶面更亮、右侧/背面更暗、底面最暗，保持与内置调色板一致的纪念谷风格。
+ */
 function createPaletteFromHex(hexStr: string): MonumentFacePalette {
   const base = new THREE.Color(hexStr);
   const top = base.clone().offsetHSL(0, -0.04, 0.08).getHex();
@@ -66,10 +82,15 @@ export class LevelBuilder {
   private readonly boxGeometry = new THREE.BoxGeometry(1, 1, 1);
   private readonly edgesGeometry = new THREE.EdgesGeometry(this.boxGeometry);
 
+  /**
+   * 构建一整个关卡场景。
+   * sharedResolution 会被所有方块材质共享，用于着色器里的屏幕垂直渐变。
+   */
   public build(
     level: LevelData,
     sharedResolution = new THREE.Vector2(1280, 720)
   ): BuiltLevel {
+    // 起点/终点必须为整数网格坐标
     assertIntegerCoord(level.start, 'level.start');
     if (level.goal) {
       assertIntegerCoord(level.goal, 'level.goal');
@@ -81,6 +102,7 @@ export class LevelBuilder {
     const blockMeshes = new Map<string, THREE.Mesh>();
     const mechanisms = new Map<string, BuiltMechanism>();
 
+    // 静态与机关方块使用不同描边材质，便于区分可交互对象
     const staticEdgeMat = new THREE.LineBasicMaterial({
       color: STATIC_EDGE_COLOR,
       transparent: true,
@@ -93,6 +115,7 @@ export class LevelBuilder {
       opacity: 0.48,
     });
 
+    // 1. 静态方块（节点 id 默认取整数坐标键）
     for (const block of level.blocks) {
       const nodeId = block.id ?? makeCoordKey(block);
       const mesh = this.createBlockMesh(block, staticEdgeMat, sharedResolution, {
@@ -107,6 +130,7 @@ export class LevelBuilder {
       }
     }
 
+    // 2. 机关组（内部使用局部坐标，整体绕 pivot 旋转）
     for (const mech of level.mechanisms ?? []) {
       const builtMech = this.createMechanismGroup(
         mech,
@@ -118,12 +142,14 @@ export class LevelBuilder {
       mechanisms.set(mech.id, builtMech);
     }
 
+    // 3. 角色模型，初始站立在起点方块顶面
     const character = this.createCharacterMesh(level.start);
     root.add(character);
 
     return { root, blockMeshes, mechanisms, character };
   }
 
+  /** 在终点方块顶面生成圆环 + 圆点标记，略微抬高避免与顶面 z-fighting */
   private createGoalAltarMark(coord: GridCoord): THREE.Group {
     const marker = new THREE.Group();
     marker.position.set(coord.x, coord.y + 0.503, coord.z);
@@ -146,6 +172,12 @@ export class LevelBuilder {
     return marker;
   }
 
+  /**
+   * 构建一个可旋转机关组。
+   * - group 的原点放在 pivot，组内方块使用相对 pivot 的局部坐标；
+   * - group.rotation[axis] 即机关当前角度，渲染层旋转与逻辑层角度一一对应；
+   * - 组内方块与轮轴把手都加入 interactiveMeshes 以参与射线拾取。
+   */
   private createMechanismGroup(
     mech: MechanismDef,
     edgeMaterial: THREE.LineBasicMaterial,
@@ -237,6 +269,12 @@ export class LevelBuilder {
     return meshes;
   }
 
+  /**
+   * 创建单个方块网格。
+   * - 调色板优先级：显式 color > 机关默认色 > 按 kind 选色；
+   * - userData 中写入 nodeId/walkable/mechanismId，供拾取与机关拖拽判断；
+   * - 子节点附加 EdgesGeometry 描边。
+   */
   private createBlockMesh(
     block: BlockDef,
     edgeMaterial: THREE.LineBasicMaterial,
@@ -261,6 +299,7 @@ export class LevelBuilder {
 
     const material = createMonumentBlockMaterial(palette, sharedResolution);
 
+    // 所有方块共享同一 BoxGeometry，位置即整数网格坐标
     const mesh = new THREE.Mesh(this.boxGeometry, material);
     mesh.position.set(block.x, block.y, block.z);
     mesh.userData = {
@@ -272,6 +311,7 @@ export class LevelBuilder {
       mechanismId: meta.mechanismId,
     };
 
+    // 描边作为子对象，自动跟随方块（及机关组）变换
     const wireframe = new THREE.LineSegments(this.edgesGeometry, edgeMaterial);
     mesh.add(wireframe);
 
@@ -304,12 +344,17 @@ export class LevelBuilder {
     return group;
   }
 
+  /**
+   * 释放单个关卡的独占资源。
+   * 共享的 boxGeometry / edgesGeometry 由 LevelBuilder 统一持有，此处跳过。
+   */
   public disposeBuiltLevel(built: BuiltLevel): void {
     const geometries = new Set<THREE.BufferGeometry>();
     const materials = new Set<THREE.Material>();
 
     built.root.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {
+        // 共享几何不在这里释放，避免影响后续关卡
         if (
           obj.geometry !== this.boxGeometry &&
           obj.geometry !== this.edgesGeometry
@@ -328,6 +373,7 @@ export class LevelBuilder {
     for (const mat of materials) mat.dispose();
   }
 
+  /** 释放构建器持有的共享几何（box 与描边） */
   public dispose(): void {
     this.boxGeometry.dispose();
     this.edgesGeometry.dispose();

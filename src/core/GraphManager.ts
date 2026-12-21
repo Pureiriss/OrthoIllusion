@@ -10,17 +10,33 @@ import type {
   WalkableNode,
 } from '../types/level';
 
+/**
+ * 纯逻辑图管理模块（不依赖 Three.js 渲染对象）。
+ * 职责：
+ * 1. 将关卡方块与机关注册为整数网格节点；
+ * 2. 自动计算同层、单位距离的物理邻接边；
+ * 3. 保存 IllusionDetector 输出的错位边；
+ * 4. 提供标准 BFS 最短路径查询。
+ */
+
+/** 物理邻接判定的浮点容差（坐标均为整数，容差仅用于浮点比较安全） */
 const DIST_EPSILON = 1e-4;
 
+/** 将整数网格坐标编码为 `x,y,z` 字符串键，用作 Map 索引与节点默认 id */
 export function makeCoordKey(coord: GridCoord): string {
   return `${coord.x},${coord.y},${coord.z}`;
 }
 
+/**
+ * 将任意角度归一化为 0~3 个四分之一圈（正负角均可）。
+ * 使用 Math.round 保证机关只会落在 90° 倍数状态。
+ */
 export function normalizeQuarterTurns(angleDeg: number): number {
   const turns = Math.round(angleDeg / 90);
   return ((turns % 4) + 4) % 4;
 }
 
+/** 将角度归一化为 0/90/180/270 度，用于规则比对与逻辑状态同步 */
 export function normalizeAngleDeg(angleDeg: number): number {
   return normalizeQuarterTurns(angleDeg) * 90;
 }
@@ -58,9 +74,15 @@ export function rotateLocalGridCoord(
   return { x, y, z };
 }
 
+/**
+ * 机关在逻辑层的运行时状态。
+ * settled=false 表示机关处于旋转/吸附动画中，此时节点不参与建边与寻路。
+ */
 interface MechanismState {
   def: MechanismDef;
+  /** 当前已提交的逻辑角度（90° 倍数） */
   angleDeg: number;
+  /** 是否已吸附静止 */
   settled: boolean;
 }
 
@@ -105,6 +127,10 @@ export class GraphManager {
     this.rebuildCoordLookupAndPhysicalEdges();
   }
 
+  /**
+   * 注册静态方块节点。
+   * 不可行走方块与装饰方块直接跳过；默认节点 id 为坐标字符串。
+   */
   private registerStaticBlockNode(block: BlockDef): void {
     const kind = block.kind ?? 'normal';
     if (block.walkable === false || kind === 'decorative') {
@@ -126,6 +152,10 @@ export class GraphManager {
     this.illusionEdges.set(id, new Set());
   }
 
+  /**
+   * 注册机关方块节点。
+   * 保存局部坐标与所属机关，世界坐标由初始角度计算；默认 id 为 `机关id:x,y,z`。
+   */
   private registerMechanismBlockNode(
     mech: MechanismDef,
     localBlock: BlockDef,
@@ -158,6 +188,7 @@ export class GraphManager {
     this.illusionEdges.set(id, new Set());
   }
 
+  /** 由机关局部坐标与旋转角计算世界整数坐标：pivot + 旋转后局部偏移 */
   private computeMechanismWorldCoord(
     mech: MechanismDef,
     localCoord: GridCoord,
@@ -206,18 +237,25 @@ export class GraphManager {
     this.rebuildCoordLookupAndPhysicalEdges();
   }
 
+  /** 获取机关当前已提交的逻辑角度（度） */
   public getMechanismAngleDeg(mechanismId: string): number {
     return this.mechanisms.get(mechanismId)?.angleDeg ?? 0;
   }
 
+  /** 查询机关是否已吸附静止；未知机关默认视为静止 */
   public isMechanismSettled(mechanismId: string): boolean {
     return this.mechanisms.get(mechanismId)?.settled ?? true;
   }
 
+  /** 静态节点恒为已吸附；机关节点跟随所属机关的吸附状态 */
   public isNodeSettled(node: WalkableNode): boolean {
     return !node.mechanismId || this.isMechanismSettled(node.mechanismId);
   }
 
+  /**
+   * 重建“坐标 -> 节点 id”索引与全部物理邻接边。
+   * 仅已吸附节点参与，避免机关旋转过程中出现临时错误坐标。
+   */
   public rebuildCoordLookupAndPhysicalEdges(): void {
     this.coordToNodeId.clear();
     for (const neighbors of this.physicalEdges.values()) {
@@ -231,6 +269,7 @@ export class GraphManager {
       activeNodes.push(node);
     }
 
+    // 无向图两两判定：节点数很小（单关约 30 个），O(n²) 足够
     for (let i = 0; i < activeNodes.length; i++) {
       const a = activeNodes[i];
       for (let j = i + 1; j < activeNodes.length; j++) {
@@ -242,6 +281,10 @@ export class GraphManager {
     }
   }
 
+  /**
+   * 物理邻接条件：两节点顶面中心 3D 距离为 1，且位于同一高度层。
+   * 因此不允许直接上下攀爬，跨层只能通过机关旋转或视觉错位边。
+   */
   private isPhysicallyAdjacent(a: WalkableNode, b: WalkableNode): boolean {
     const dx = b.worldPos.x - a.worldPos.x;
     const dy = b.worldPos.y - a.worldPos.y;
@@ -254,12 +297,14 @@ export class GraphManager {
     return isUnitDistance && isValidHeightDiff;
   }
 
+  /** 查询两节点之间是否已存在物理边（错位边去重依据） */
   public hasPhysicalEdge(aId: string, bId: string): boolean {
     return this.physicalEdges.get(aId)?.has(bId) ?? false;
   }
 
   /**
    * 替换当前所有视觉错位边（由 IllusionDetector 调用）。
+   * 写入前再次校验：节点存在、非自环、双方已吸附、且不与物理边重复。
    */
   public setIllusionEdges(links: ReadonlyArray<IllusionEdgeLink>): void {
     for (const neighbors of this.illusionEdges.values()) {
@@ -281,6 +326,7 @@ export class GraphManager {
     }
   }
 
+  /** 向邻接表写入一条无向边（双方各加入对方） */
   private addUndirectedEdge(
     adj: Map<string, Set<string>>,
     aId: string,
@@ -290,33 +336,43 @@ export class GraphManager {
     adj.get(bId)?.add(aId);
   }
 
+  /** 按 id 查询节点 */
   public getNode(id: string): WalkableNode | undefined {
     return this.nodes.get(id);
   }
 
+  /** 按世界整数坐标查询已吸附节点 */
   public getNodeAtCoord(coord: GridCoord): WalkableNode | undefined {
     const id = this.coordToNodeId.get(makeCoordKey(coord));
     return id ? this.nodes.get(id) : undefined;
   }
 
+  /** 返回全部已注册节点（含未吸附的机关节点） */
   public getAllNodes(): WalkableNode[] {
     return Array.from(this.nodes.values());
   }
 
+  /** 返回当前可参与建边/寻路/投影判定的已吸附节点 */
   public getSettledNodes(): WalkableNode[] {
     return Array.from(this.nodes.values()).filter((node) =>
       this.isNodeSettled(node)
     );
   }
 
+  /** 返回去重后的物理边对，供调试图与接缝发光使用 */
   public getPhysicalEdgePairs(): Array<[WalkableNode, WalkableNode]> {
     return this.collectUniqueEdgePairs(this.physicalEdges);
   }
 
+  /** 返回去重后的错位边对，供 HUD 计数、调试图与接缝发光使用 */
   public getIllusionEdgePairs(): Array<[WalkableNode, WalkableNode]> {
     return this.collectUniqueEdgePairs(this.illusionEdges);
   }
 
+  /**
+   * 将双向邻接表收集为无向边对。
+   * 通过 `fromId >= toId` 只保留一侧，避免 (a,b) 与 (b,a) 重复。
+   */
   private collectUniqueEdgePairs(
     adj: Map<string, Set<string>>
   ): Array<[WalkableNode, WalkableNode]> {
@@ -359,8 +415,10 @@ export class GraphManager {
       return [{ node: startNode, edgeType: null }];
     }
 
+    // 数组 + head 指针模拟队列，避免 Array.shift() 的 O(n) 搬移
     const queue: string[] = [startId];
     const visited = new Set<string>([startId]);
+    // parent 记录每个节点的前驱及到达该节点所用的边类型
     const parent = new Map<string, { prevId: string; edgeType: EdgeType }>();
 
     let head = 0;
@@ -370,6 +428,7 @@ export class GraphManager {
         return this.reconstructPath(startId, targetId, parent);
       }
 
+      // 同一层扩展时先物理边后错位边：同长度路径优先走物理边
       const neighborGroups: Array<{
         ids: Set<string> | undefined;
         type: EdgeType;
@@ -396,6 +455,10 @@ export class GraphManager {
     return null;
   }
 
+  /**
+   * 根据 BFS 的 parent 表从终点回溯到起点。
+   * 每步记录“到达该节点的边类型”，起点为 null，最后反转为正向路径。
+   */
   private reconstructPath(
     startId: string,
     targetId: string,
