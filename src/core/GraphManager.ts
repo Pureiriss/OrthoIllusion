@@ -91,6 +91,13 @@ interface MechanismState {
  * 严格保持纯逻辑层，不依赖 Three.js 渲染对象。
  */
 export class GraphManager {
+  private gate: [string, string] | null = null;
+
+  public openGate(): void {
+    this.gate = null;
+    this.rebuildCoordLookupAndPhysicalEdges();
+  }
+
   private readonly nodes = new Map<string, WalkableNode>();
   private readonly coordToNodeId = new Map<string, string>();
   private readonly physicalEdges = new Map<string, Set<string>>();
@@ -101,6 +108,8 @@ export class GraphManager {
    * 根据关卡 JSON 重建静态与机关节点图，并自动计算物理相邻边。
    */
   public buildFromLevel(level: LevelData): void {
+    this.gate = level.corridor && level.goal
+      ? [makeCoordKey(level.start), makeCoordKey(level.goal)] : null;
     this.nodes.clear();
     this.coordToNodeId.clear();
     this.physicalEdges.clear();
@@ -274,6 +283,8 @@ export class GraphManager {
       const a = activeNodes[i];
       for (let j = i + 1; j < activeNodes.length; j++) {
         const b = activeNodes[j];
+        // 每次机关落位都会重建物理边，不能只在初次加载时删边。
+        if (this.gate?.includes(a.id) && this.gate.includes(b.id)) continue;
         if (this.isPhysicallyAdjacent(a, b)) {
           this.addUndirectedEdge(this.physicalEdges, a.id, b.id);
         }

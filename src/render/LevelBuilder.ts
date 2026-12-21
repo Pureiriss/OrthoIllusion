@@ -35,6 +35,7 @@ export interface BuiltLevel {
   blockMeshes: Map<string, THREE.Mesh>;
   mechanisms: Map<string, BuiltMechanism>;
   character: THREE.Group;
+  fixtures?: ReturnType<typeof buildFixtures>;
 }
 
 /** 静态方块描边色：暖灰 */
@@ -76,6 +77,34 @@ function createPaletteFromHex(hexStr: string): MonumentFacePalette {
     bottom,
     gradientTint: right,
   };
+}
+
+// 灯罩参与射线拾取，点击灯身与点击底座走到同一格。
+function buildFixtures(root: THREE.Group, lamp: GridCoord, start: GridCoord) {
+  const gate = new THREE.Group();
+  gate.position.set(start.x, start.y + 0.5, start.z + 0.5);
+  const brass = new THREE.MeshBasicMaterial({ color: 0xc48c50 });
+  const enamel = new THREE.MeshBasicMaterial({ color: 0x335667 });
+  for (const x of [-0.43, 0.43]) {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.74, 0.09), enamel);
+    post.position.set(x, 0.37, 0);
+    gate.add(post);
+  }
+  for (const y of [0.2, 0.51]) {
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.055, 0.06), brass);
+    bar.position.y = y;
+    gate.add(bar);
+  }
+  const beacon = new THREE.Mesh(new THREE.OctahedronGeometry(0.24),
+    new THREE.MeshBasicMaterial({ color: 0xffae36 }));
+  beacon.position.set(lamp.x, lamp.y + 0.91, lamp.z);
+  beacon.userData = { nodeId: makeCoordKey(lamp), walkable: true };
+  const halo = new THREE.Mesh(new THREE.RingGeometry(0.28, 0.35, 32),
+    new THREE.MeshBasicMaterial({ color: 0xffcf70, side: THREE.DoubleSide }));
+  halo.rotation.x = -Math.PI / 2;
+  halo.position.set(lamp.x, lamp.y + 0.51, lamp.z);
+  root.add(gate, beacon, halo);
+  return { gate, beacon, halo };
 }
 
 export class LevelBuilder {
@@ -146,7 +175,8 @@ export class LevelBuilder {
     const character = this.createCharacterMesh(level.start);
     root.add(character);
 
-    return { root, blockMeshes, mechanisms, character };
+    const fixtures = level.corridor ? buildFixtures(root, level.corridor.lamp, level.start) : undefined;
+    return { root, blockMeshes, mechanisms, character, fixtures };
   }
 
   /** 在终点方块顶面生成圆环 + 圆点标记，略微抬高避免与顶面 z-fighting */
@@ -216,7 +246,7 @@ export class LevelBuilder {
       interactiveMeshes.push(mesh);
     }
 
-    const handleMeshes = this.createRotaryHandle(mech.id, sharedResolution);
+    const handleMeshes = mech.hideHandle ? [] : this.createRotaryHandle(mech.id, sharedResolution);
     for (const handle of handleMeshes) {
       group.add(handle);
       interactiveMeshes.push(handle);
@@ -352,7 +382,7 @@ export class LevelBuilder {
     const geometries = new Set<THREE.BufferGeometry>();
     const materials = new Set<THREE.Material>();
 
-    built.root.traverse((obj) => {
+    built.root.traverse((obj: THREE.Object3D) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {
         // 共享几何不在这里释放，避免影响后续关卡
         if (

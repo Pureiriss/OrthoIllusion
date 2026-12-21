@@ -32,6 +32,7 @@ export class SceneManager {
   private container: HTMLElement;
   /** 当前活动相机模式，默认正交 */
   private mode: CameraMode = 'orthographic';
+  private elevation = ISO_ELEVATION_RAD;
   /** 正交相机当前水平方位角（度，0~360） */
   private orthoAzimuthDeg = DEFAULT_ISO_AZIMUTH_DEG;
   /** 正交相机注视点（随关卡取景变化） */
@@ -130,6 +131,7 @@ export class SceneManager {
    * 重置正交相机到标准等轴测角度（方位角 45°，俯仰角 35.264°）。
    */
   public resetIsometricCamera(): void {
+    this.elevation = ISO_ELEVATION_RAD;
     this.orthoAzimuthDeg = DEFAULT_ISO_AZIMUTH_DEG;
     this.updateOrthographicPose();
   }
@@ -149,17 +151,26 @@ export class SceneManager {
     return this.orthoAzimuthDeg;
   }
 
+  public getElevationDeg(): number {
+    return THREE.MathUtils.radToDeg(this.elevation);
+  }
+
+  public setElevationDeg(deg: number): void {
+    this.elevation = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(deg, 10, 80));
+    this.updateOrthographicPose();
+  }
+
   /**
-   * 由方位角与固定俯仰角计算正交相机球坐标位置并注视目标点。
+   * 由方位角与当前俯仰角计算正交相机球坐标位置并注视目标点。
    * 位置 = target + R * (cosEl*sinAz, sinEl, cosEl*cosAz)。
    * 只改位置不改视锥，因此旋转过程中投影尺度保持不变。
    */
   private updateOrthographicPose(): void {
     const azimuthRad = THREE.MathUtils.degToRad(this.orthoAzimuthDeg);
-    const cosEl = Math.cos(ISO_ELEVATION_RAD);
+    const cosEl = Math.cos(this.elevation);
 
     const dx = ISO_DISTANCE * cosEl * Math.sin(azimuthRad);
-    const dy = ISO_DISTANCE * Math.sin(ISO_ELEVATION_RAD);
+    const dy = ISO_DISTANCE * Math.sin(this.elevation);
     const dz = ISO_DISTANCE * cosEl * Math.cos(azimuthRad);
 
     this.orthoCamera.position.set(

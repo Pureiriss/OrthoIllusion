@@ -55,6 +55,7 @@ export interface MechanismDef {
   blocks: BlockDef[];
   /** 初始角度，默认 0°，逻辑层会归一化到 90° 倍数 */
   initialAngleDeg?: number;
+  hideHandle?: boolean;
 }
 
 /**
@@ -73,6 +74,7 @@ export interface IllusionRuleDef {
   toNodeId: string;
   /** 规则要求的相机方位角；省略时按标准等轴测 45° 处理 */
   cameraAzimuthDeg?: number;
+  cameraElevationDeg?: number;
 }
 
 /**
@@ -93,6 +95,14 @@ export interface LevelData {
   enableHorizontalOrbit?: boolean;
   /** 水平旋转的磁吸目标角度列表 */
   magneticAzimuths?: number[];
+  magneticElevations?: number[];
+  corridor?: {
+    lamp: GridCoord;
+    returnAzimuth: number;
+    returnElevation: number;
+    outbound: GridCoord[];
+    inbound: GridCoord[];
+  };
   /** 正交相机注视点 */
   cameraTarget?: Vec3;
   /** 正交视锥高度（世界单位） */

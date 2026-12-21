@@ -144,6 +144,9 @@ export class IllusionDetector {
     const currentAzimuth = this.orthoCamera
       ? this.getCameraAzimuthDeg()
       : STANDARD_ISO_AZIMUTH_DEG;
+    const pitch = this.orthoCamera
+      ? THREE.MathUtils.radToDeg(Math.asin(-this.orthoCamera.getWorldDirection(this.scratchDir).y))
+      : 35.264;
 
     const links: IllusionEdgeLink[] = [];
 
@@ -152,6 +155,7 @@ export class IllusionDetector {
       const azDiff = Math.abs(
         ((((currentAzimuth - requiredAzimuth) % 360) + 540) % 360) - 180
       );
+      if (this.orthoCamera && Math.abs(pitch - (rule.cameraElevationDeg ?? 35.264)) > 1.5) continue;
       if (azDiff > RULE_AZIMUTH_TOLERANCE_DEG) {
         continue;
       }

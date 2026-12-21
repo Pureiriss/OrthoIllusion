@@ -71,6 +71,7 @@ export class CharacterController {
   /** 当前段长度（错位段固定为 1，用归一化进度控制中点瞬移） */
   private segmentLength = 1;
 
+  public onStep?: (from: string, node: WalkableNode) => void;
   /** 整条路径走完且到达节点时触发，用于终点判定与 HUD 更新 */
   public onArrive?: (node: WalkableNode) => void;
 
@@ -249,7 +250,9 @@ export class CharacterController {
   private finishActiveSegment(): void {
     if (!this.activeStep) return;
     const arrivedNode = this.activeStep.node;
+    const previous = this.currentNodeId;
     this.currentNodeId = arrivedNode.id;
+    this.onStep?.(previous, arrivedNode);
     this.position = { ...arrivedNode.worldPos };
     this.activeStep = null;
     this.activeIllusion = null;

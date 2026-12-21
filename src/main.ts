@@ -12,6 +12,8 @@ import './style.css';
 import { CharacterController } from './core/CharacterController';
 import { GraphManager, normalizeAngleDeg } from './core/GraphManager';
 import { IllusionDetector } from './core/IllusionDetector';
+import { Corridor } from './core/Corridor';
+import level3Json from './levels/level3.json';
 import level1Json from './levels/level1.json';
 import level2Json from './levels/level2.json';
 import { DebugVisualizer } from './render/DebugVisualizer';
@@ -100,7 +102,7 @@ function applyAzimuthMagneticDetent(
 }
 
 /** 内置关卡列表：索引即 HUD 标签顺序 */
-const LEVELS: LevelData[] = [level1Json as LevelData, level2Json as LevelData];
+const LEVELS: LevelData[] = [level1Json as LevelData, level2Json as LevelData, level3Json as LevelData];
 
 /** 创建点击行走目标提示环（水平放置，默认隐藏） */
 function createTargetRing(): THREE.Mesh {
@@ -135,8 +137,9 @@ interface DragState {
   startY: number;
   /** 上一次 move 的 X，用于计算增量 */
   lastX: number;
-  /** 水平视角拖拽的未磁吸原始角度（弧度无关，单位为度） */
-  rawAzimuthDeg?: number;
+  lastY?: number;
+  /** 当前旋转轴未经磁吸的角度（度） */
+  rawAngle?: number;
   /** 是否命中机关轮轴把手：未拖动时抬起等同于 +90° 按钮 */
   isHandleHit: boolean;
   /** 是否已超过拖拽阈值并真正开始旋转 */
@@ -180,6 +183,9 @@ function bootstrap(): void {
   const azimuthValue = getEl<HTMLElement>('azimuth-value');
   const resetAzimuthBtn = getEl<HTMLButtonElement>('btn-reset-azimuth');
 
+  const pitchPanel = getEl<HTMLElement>('pitch-panel');
+  const pitchSlider = getEl<HTMLInputElement>('pitch-slider');
+  const pitchValue = getEl<HTMLElement>('pitch-value');
   const goalBanner = getEl<HTMLElement>('goal-banner');
   const goalText = getEl<HTMLElement>('goal-text');
   const goalReplayBtn = getEl<HTMLButtonElement>('btn-goal-replay');
@@ -211,6 +217,9 @@ function bootstrap(): void {
   let pickableMeshes: THREE.Mesh[] = [];
   const mechStates = new Map<string, MechanismAnimState>();
 
+  let corridor: Corridor | null = null;
+  let vertical = false;
+  let pitchSnap: number | null = null;
   let hasReachedGoal = false;
   /** 水平单轴旋转实验是否开启（第 2 关默认开启，也可手动切换） */
   let experimentalOrbitEnabled = false;
@@ -226,6 +235,21 @@ function bootstrap(): void {
     if (mode === 'perspective') {
       cameraHint.textContent =
         '当前：自由透视上帝视角（左键旋转 / 右键平移 / 滚轮缩放）';
+      return;
+    }
+    if (corridor) {
+      const az = shortestAngleDeltaDeg(sceneManager.getOrthoAzimuthDeg(), getMagneticTargets()[0]);
+      const pitch = targets(true)[0] - sceneManager.getElevationDeg();
+      const turned = graphManager.getMechanismAngleDeg(corridor.activeBridge) % 180 === 90;
+      cameraHint.textContent = corridor.open ? '已通关 · 可切换透视视角' :
+        corridor.shifting ? '高台正在重构…' :
+        corridor.returned ? '沿低层回廊走向红色圆环' :
+        !turned ? (corridor.lit ? '旋转金桥，让它接上灯座一侧' : '先将蓝桥转到起点前方') :
+        corridor.inbound ? '沿金桥返回门后' :
+        corridor.outbound ? '点击金色灯座，点亮高台' :
+        Math.abs(az) > 0.05 ? (az > 0 ? '横向向左拖，增大方位角' : '横向向右拖，减小方位角') :
+        Math.abs(pitch) > 0.05 ? (pitch > 0 ? '纵向向上拖，抬高视角' : '纵向向下拖，降低视角') :
+        '检查桥头与平台是否对齐';
       return;
     }
     if (experimentalOrbitEnabled) {
@@ -263,6 +287,7 @@ function bootstrap(): void {
 
   /** 当前关卡的水平视角磁吸目标；未配置时回退为标准 45° */
   const getMagneticTargets = (): number[] =>
+    corridor?.lit ? [corridor.returnAzimuth] :
     currentLevel.magneticAzimuths && currentLevel.magneticAzimuths.length > 0
       ? currentLevel.magneticAzimuths
       : [ISO_AZIMUTH_TARGET_DEG];
@@ -275,9 +300,17 @@ function bootstrap(): void {
     expOrbitLabel.textContent = experimentalOrbitEnabled
       ? '水平单轴旋转视角 (实验)：开'
       : '水平单轴旋转视角 (实验)：关';
+    const perspective = sceneManager.getCameraMode() === 'perspective';
+    toggleExpOrbitBtn.disabled = !!corridor && perspective;
+    if (corridor) expOrbitLabel.textContent = (vertical ? '纵向 ↕' : '横向 ↔') + ' · 切换旋转轴 (Tab)';
+    pitchPanel.classList.toggle('is-hidden', !corridor || perspective);
+    const pitch = sceneManager.getElevationDeg();
+    pitchSlider.value = String(pitch);
+    const snapped = targets(true).some(t => Math.abs(t - pitch) < 0.05);
+    pitchValue.textContent = pitch.toFixed(3) + '°' + (snapped ? ' (已磁吸)' : '');
     expOrbitDot.classList.toggle('is-debug-on', experimentalOrbitEnabled);
     expOrbitDot.classList.toggle('is-debug-off', !experimentalOrbitEnabled);
-    expOrbitPanel.classList.toggle('is-hidden', !experimentalOrbitEnabled);
+    expOrbitPanel.classList.toggle('is-hidden', !experimentalOrbitEnabled || perspective);
 
     const az = sceneManager.getOrthoAzimuthDeg();
     azimuthSlider.value = String(az);
@@ -309,6 +342,7 @@ function bootstrap(): void {
     }
 
     const mechSummary = Array.from(mechStates.entries())
+      .filter(([id]) => !corridor || id === corridor.activeBridge)
       .map(([id, st]) => {
         const name = st.built.def.name ?? id;
         const settled = graphManager.isMechanismSettled(id);
@@ -323,7 +357,12 @@ function bootstrap(): void {
     const illusionCount = graphManager.getIllusionEdgePairs().length;
 
     illusionStatus.classList.remove('is-goal');
-    if (!allSettled) {
+    if (corridor?.shifting) {
+      illusionStatus.textContent = corridor.status;
+    } else if (corridor && graphManager.isMechanismSettled(corridor.activeBridge)) {
+      illusionStatus.textContent = mechSummary + ' · ' + corridor.status;
+      illusionStatus.classList.toggle('is-connected', corridor.outbound || corridor.inbound);
+    } else if (!allSettled) {
       illusionStatus.textContent = `${mechSummary} · 松手自动吸附至最近 90°`;
       illusionStatus.classList.remove('is-connected');
     } else if (illusionCount > 0) {
@@ -341,7 +380,8 @@ function bootstrap(): void {
    */
   const refreshGraphAndIllusions = (): void => {
     const links = illusionDetector.detect(graphManager);
-    graphManager.setIllusionEdges(links);
+    graphManager.setIllusionEdges(corridor ? corridor.filter(graphManager, links) : links);
+    updateCameraHint();
     debugVisualizer.rebuild(graphManager);
     seamGlowVisualizer.syncEdges(
       graphManager.getIllusionEdgePairs(),
@@ -355,6 +395,7 @@ function bootstrap(): void {
    * 角色正在移动，或角色当前站在该机关的节点上时返回 true。
    */
   const isMechanismBlocked = (mechanismId: string): boolean => {
+    if (corridor && (corridor.shifting || corridor.activeBridge !== mechanismId)) return true;
     if (!characterController) return false;
     if (characterController.isMoving()) return true;
     const currentNode = graphManager.getNode(
@@ -415,9 +456,49 @@ function bootstrap(): void {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'hud-btn';
+      if (corridor && (corridor.activeBridge !== id || corridor.shifting)) {
+        btn.disabled = true;
+        btn.textContent = state.built.def.name + (id === 'bridge' ? ' · 已收起' : corridor.shifting ? ' · 升起中' : ' · 点灯解锁');
+        mechBtnGroup.appendChild(btn);
+        continue;
+      }
       btn.textContent = `↻ 旋转${state.built.def.name ?? id} (+90°)`;
-      btn.addEventListener('click', () => rotateMechanismByStep(id, 90));
+      btn.addEventListener('click', () => {
+        rotateMechanismByStep(id, 90);
+        if (corridor) domElem.focus();
+      });
       mechBtnGroup.appendChild(btn);
+    }
+  };
+
+  // 过场期间，两座桥都不参与寻路，动画落位后再同步整数网格。
+  let foldStart = 0;
+  const startShift = () => {
+    if (!corridor) return;
+    foldStart = mechStates.get('bridge')!.currentAngleRad;
+    graphManager.setMechanismState('bridge', 0, false);
+    vertical = false;
+    targetRing.visible = false;
+    levelHint.textContent = '来路已断。金桥升起后，转动它接上高台，再从新的方向找回门后的路。';
+    rebuildMechanismButtons();
+    syncExpOrbitHud();
+    refreshGraphAndIllusions();
+  };
+
+  const updateShift = (dt: number) => {
+    if (!corridor?.shifting) return;
+    const { fold, lift } = corridor.advance(dt);
+    const blue = mechStates.get('bridge')!;
+    const gold = mechStates.get('return')!;
+    blue.currentAngleRad = foldStart + fold * Math.PI / 2;
+    blue.built.group.rotation.y = blue.currentAngleRad;
+    gold.built.group.position.y = gold.built.def.pivot.y - 3 * (1 - lift);
+    if (!corridor.shifting) {
+      graphManager.setMechanismState('bridge', THREE.MathUtils.radToDeg(blue.currentAngleRad), true);
+      graphManager.setMechanismState('return', 0, true);
+      rebuildMechanismButtons();
+      syncExpOrbitHud();
+      refreshGraphAndIllusions();
     }
   };
 
@@ -446,6 +527,12 @@ function bootstrap(): void {
   const loadLevel = (index: number): void => {
     currentLevelIndex = index;
     currentLevel = LEVELS[index];
+    corridor = currentLevel.corridor ? new Corridor(currentLevel.corridor) : null;
+    vertical = false;
+    pitchSnap = null;
+    toggleDetectorBtn.disabled = !!corridor;
+    toggleDetectorBtn.title = corridor ? '错位回廊使用实时投影判定' : '';
+    if (corridor) domElem.focus({ preventScroll: true });
     hasReachedGoal = false;
     azimuthSnapTargetDeg = null;
     dragState = null;
@@ -500,10 +587,33 @@ function bootstrap(): void {
     characterController.setViewDirection(
       sceneManager.getOrthographicViewDirection()
     );
+    characterController.onStep = (from, node) => {
+      if (!corridor || !builtLevel?.fixtures) return;
+      const wasLit = corridor.lit;
+      corridor.step(graphManager, from, node);
+      if (!wasLit && corridor.lit) {
+        startShift();
+        const { beacon, halo } = builtLevel.fixtures;
+        beacon.material.color.setHex(0xfff9ce);
+        halo.material.color.setHex(0x39ffd4);
+        // 点灯后晶石嵌入地面，避免与停在灯座上的角色穿插。
+        beacon.scale.set(0.82, 0.14, 0.82);
+        beacon.position.y = halo.position.y + 0.01;
+      }
+      updateCameraHint();
+      updateStatusBanner();
+    };
     // 整条路径走完时回调：到达终点则标记通关并弹出浮窗
     characterController.onArrive = (node) => {
       targetRing.visible = false;
       if (node.kind === 'goal') {
+        if (corridor && !corridor.open) {
+          if (!corridor.returned || !builtLevel?.fixtures) return;
+          corridor.open = true;
+          builtLevel.fixtures.gate.visible = false;
+          graphManager.openGate();
+          refreshGraphAndIllusions();
+        }
         hasReachedGoal = true;
         updateStatusBanner();
         showGoalBanner();
@@ -523,8 +633,14 @@ function bootstrap(): void {
       });
     }
 
+    if (corridor) {
+      const gold = mechStates.get('return')!;
+      gold.built.group.position.y = gold.built.def.pivot.y - 3;
+      graphManager.setMechanismState('return', 0, false);
+    }
     // 可拾取对象 = 全部方块网格 + 机关交互网格（含轮轴把手，去重）
     pickableMeshes = Array.from(builtLevel.blockMeshes.values());
+    if (builtLevel.fixtures) pickableMeshes.push(builtLevel.fixtures.beacon);
     for (const builtMech of builtLevel.mechanisms.values()) {
       for (const mesh of builtMech.interactiveMeshes) {
         if (!pickableMeshes.includes(mesh)) {
@@ -557,7 +673,9 @@ function bootstrap(): void {
   });
 
   toggleCameraBtn.addEventListener('click', () => {
+    if (busy()) return;
     syncCameraHud(sceneManager.toggleCameraMode());
+    syncExpOrbitHud();
   });
 
   toggleDebugBtn.addEventListener('click', () => {
@@ -565,6 +683,7 @@ function bootstrap(): void {
   });
 
   toggleDetectorBtn.addEventListener('click', () => {
+    if (busy() || corridor) return;
     const nextMode: IllusionDetectionMode =
       illusionDetector.getMode() === 'rule' ? 'projection' : 'rule';
     illusionDetector.setMode(nextMode);
@@ -572,12 +691,16 @@ function bootstrap(): void {
     refreshGraphAndIllusions();
   });
 
+  const busy = () => !!corridor?.shifting || !!characterController?.isMoving() || !!dragState ||
+    pitchSnap !== null || azimuthSnapTargetDeg !== null;
+
   /**
-   * 应用正交方位角并联动全部依赖：
+   * 应用正交方位角或俯仰角并联动全部依赖：
    * 相机位姿 -> 角色接缝视线 -> HUD -> 错位边与发光重新判定。
    */
-  const applyOrthoAzimuth = (deg: number): void => {
-    sceneManager.setOrthoAzimuthDeg(deg);
+  const applyAngle = (deg: number, pitch = false): void => {
+    if (pitch) sceneManager.setElevationDeg(deg);
+    else sceneManager.setOrthoAzimuthDeg(deg);
     characterController?.setViewDirection(
       sceneManager.getOrthographicViewDirection()
     );
@@ -588,6 +711,13 @@ function bootstrap(): void {
   // ===== 右上角按钮 / 滑块 / 键盘事件绑定 =====
   // 开启实验开关时强制正交相机并切到投影判定；关闭时复位等轴测视角
   toggleExpOrbitBtn.addEventListener('click', () => {
+    if (busy()) return;
+    if (corridor) {
+      if (sceneManager.getCameraMode() === 'orthographic') vertical = !vertical;
+      syncExpOrbitHud();
+      domElem.focus();
+      return;
+    }
     experimentalOrbitEnabled = !experimentalOrbitEnabled;
     if (experimentalOrbitEnabled) {
       sceneManager.setCameraMode('orthographic');
@@ -604,34 +734,55 @@ function bootstrap(): void {
     refreshGraphAndIllusions();
   });
 
-  // 滑块拖动过程实时施加磁吸阻尼
-  azimuthSlider.addEventListener('input', () => {
-    azimuthSnapTargetDeg = null;
-    applyOrthoAzimuth(
-      applyAzimuthMagneticDetent(
-        Number(azimuthSlider.value),
-        getMagneticTargets()
-      )
-    );
-  });
+  const targets = (pitch: boolean) => pitch
+    ? (corridor?.lit ? [corridor.returnElevation] : currentLevel.magneticElevations ?? [])
+    : getMagneticTargets();
 
-  // 滑块松手（change）：若距离磁吸目标 <= 5.5°，标记吸附目标交由主循环平滑收敛
-  azimuthSlider.addEventListener('change', () => {
-    const az = sceneManager.getOrthoAzimuthDeg();
-    const nearest = findNearestMagneticTarget(az, getMagneticTargets());
-    if (nearest.absDelta <= AZIMUTH_RELEASE_SNAP_DEG) {
-      azimuthSnapTargetDeg = nearest.target;
-    }
-  });
+  const releaseAxis = (pitch: boolean) => {
+    const angle = pitch ? sceneManager.getElevationDeg() : sceneManager.getOrthoAzimuthDeg();
+    const nearest = findNearestMagneticTarget(angle, targets(pitch));
+    if (nearest.absDelta > AZIMUTH_RELEASE_SNAP_DEG || nearest.absDelta < 1e-6) return;
+    if (pitch) pitchSnap = nearest.target;
+    else azimuthSnapTargetDeg = nearest.target;
+  };
+
+  // 两轴滑块共享磁吸与松手吸附逻辑
+  for (const slider of [azimuthSlider, pitchSlider]) {
+    const pitch = slider === pitchSlider;
+    slider.addEventListener('input', () => {
+      if (corridor?.shifting || characterController?.isMoving() || dragState) return syncExpOrbitHud();
+      if (pitch) pitchSnap = null;
+      else azimuthSnapTargetDeg = null;
+      applyAngle(applyAzimuthMagneticDetent(Number(slider.value), targets(pitch)), pitch);
+    });
+    slider.addEventListener('change', () => {
+      if (!corridor?.shifting && !characterController?.isMoving()) releaseAxis(pitch);
+    });
+    slider.addEventListener('pointerup', () => {
+      if (corridor) domElem.focus();
+    });
+  }
 
   resetAzimuthBtn.addEventListener('click', () => {
-    azimuthSnapTargetDeg = null;
-    applyOrthoAzimuth(ISO_AZIMUTH_TARGET_DEG);
+    if (corridor?.shifting || characterController?.isMoving() || dragState) return;
+    pitchSnap = azimuthSnapTargetDeg = null;
+    vertical = false;
+    sceneManager.resetIsometricCamera();
+    applyAngle(ISO_AZIMUTH_TARGET_DEG);
+    domElem.focus();
   });
 
   // 全局快捷键：D 切换调试视图，R 重置当前关卡；带修饰键的组合不拦截
   window.addEventListener('keydown', (event: KeyboardEvent) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.target === domElem && corridor && sceneManager.getCameraMode() === 'orthographic') {
+      if (event.key === 'Escape') domElem.blur();
+      if ((event.key === 'Tab' && !event.shiftKey) || event.code === 'Space') {
+        event.preventDefault();
+        if (!event.repeat) (event.key === 'Tab' ? toggleExpOrbitBtn : resetAzimuthBtn).click();
+        return;
+      }
+    }
     if (event.key === 'd' || event.key === 'D') {
       syncDebugHud(debugVisualizer.toggle());
     } else if (event.key === 'r' || event.key === 'R') {
@@ -643,6 +794,8 @@ function bootstrap(): void {
   const raycaster = new THREE.Raycaster();
   const ndcPointer = new THREE.Vector2();
   const domElem = sceneManager.renderer.domElement;
+  domElem.tabIndex = 0;
+  domElem.setAttribute('aria-label', '关卡画布，Tab切轴，空格复位，Esc退出');
 
   /**
    * 将客户端坐标转成 NDC，用当前活动相机对可拾取网格求交，返回最近的 Mesh。
@@ -672,10 +825,19 @@ function bootstrap(): void {
     const targetNode = graphManager.getNode(nodeId);
     if (!targetNode || !graphManager.isNodeSettled(targetNode)) return;
 
+    if (busy() || (corridor && Array.from(mechStates.values()).some(m => m.snapTargetRad !== null))) return;
+    if (corridor && !corridor.open && targetNode.kind === 'goal' && !corridor.lit) {
+      updateStatusBanner('门已锁 · 请绕行至高台，先点亮金灯');
+      return;
+    }
     const originId = characterController.getNavigationOriginNodeId();
     const allowIllusion = sceneManager.getCameraMode() === 'orthographic';
     const path = graphManager.findPath(originId, targetNode.id, allowIllusion);
     if (!path || path.length === 0) {
+      if (allowIllusion) {
+        updateStatusBanner(corridor ? '道路未通 · ' + cameraHint.textContent :
+          currentLevelIndex === 1 ? '暂不可达 · 先在45°走到中台，再开启水平旋转并调至81.87°' : '暂不可达 · 请检查石桥与视角');
+      }
       if (!allowIllusion && graphManager.findPath(originId, targetNode.id, true)) {
         updateStatusBanner(
           '透视调试视角下空间未对齐，请切回“正交游玩视角”跨越错位通道'
@@ -684,7 +846,7 @@ function bootstrap(): void {
       return;
     }
 
-    hasReachedGoal = false;
+    hasReachedGoal = corridor?.open ?? false;
     hideGoalBanner();
     updateStatusBanner();
 
@@ -697,6 +859,12 @@ function bootstrap(): void {
       targetRing.visible = true;
     }
 
+    // 即使直接点击灯座后方，也在触发机关时停步，丢弃旧布局的余下路径。
+    if (corridor && !corridor.lit && currentLevel.corridor) {
+      const lampId = graphManager.getNodeAtCoord(currentLevel.corridor.lamp)?.id;
+      const stop = path.findIndex(step => step.node.id === lampId);
+      if (stop >= 0) path.splice(stop + 1);
+    }
     characterController.setPath(path);
   };
 
@@ -707,11 +875,17 @@ function bootstrap(): void {
    * 3. 其余 -> 记录普通点击位置，等待抬起时判定是否行走。
    */
   domElem.addEventListener('pointerdown', (event: PointerEvent) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || event.isPrimary === false || busy()) return;
+    if (corridor) domElem.focus();
+    domElem.setPointerCapture(event.pointerId);
 
     const hitMesh = pickMesh(event.clientX, event.clientY);
     const mechanismId = hitMesh?.userData.mechanismId as string | undefined;
 
+    if (corridor && mechanismId && mechanismId !== corridor.activeBridge) {
+      updateStatusBanner(corridor.lit ? '蓝桥已收起，请操作金桥' : '先点亮高台上的金灯');
+      return;
+    }
     if (hitMesh && mechanismId) {
       dragState = {
         kind: 'mechanism',
@@ -736,7 +910,8 @@ function bootstrap(): void {
         startX: event.clientX,
         startY: event.clientY,
         lastX: event.clientX,
-        rawAzimuthDeg: sceneManager.getOrthoAzimuthDeg(),
+        lastY: event.clientY,
+        rawAngle: vertical ? sceneManager.getElevationDeg() : sceneManager.getOrthoAzimuthDeg(),
         isHandleHit: false,
         activatedRotation: false,
       };
@@ -764,19 +939,17 @@ function bootstrap(): void {
           dragState.activatedRotation = true;
         }
         if (dragState.activatedRotation) {
-          const dx = event.clientX - dragState.lastX;
-          dragState.rawAzimuthDeg =
-            (dragState.rawAzimuthDeg ?? sceneManager.getOrthoAzimuthDeg()) -
-            dx * ORBIT_DEG_PER_PIXEL;
-          applyOrthoAzimuth(
-            applyAzimuthMagneticDetent(
-              dragState.rawAzimuthDeg,
-              getMagneticTargets()
-            )
-          );
-          domElem.style.cursor = 'ew-resize';
+          const delta = vertical ? dragState.lastY! - event.clientY : dragState.lastX - event.clientX;
+          const previous = dragState.rawAngle ?? (vertical
+            ? sceneManager.getElevationDeg() : sceneManager.getOrthoAzimuthDeg());
+          const raw = previous + delta * ORBIT_DEG_PER_PIXEL;
+          const angle = vertical ? Math.max(10, Math.min(80, raw)) : raw;
+          dragState.rawAngle = angle;
+          applyAngle(applyAzimuthMagneticDetent(angle, targets(vertical)), vertical);
+          domElem.style.cursor = vertical ? 'ns-resize' : 'ew-resize';
         }
         dragState.lastX = event.clientX;
+        dragState.lastY = event.clientY;
         return;
       }
 
@@ -821,7 +994,7 @@ function bootstrap(): void {
       experimentalOrbitEnabled &&
       sceneManager.getCameraMode() === 'orthographic'
     ) {
-      domElem.style.cursor = 'ew-resize';
+      domElem.style.cursor = vertical ? 'ns-resize' : 'ew-resize';
     } else {
       domElem.style.cursor = 'default';
     }
@@ -834,6 +1007,13 @@ function bootstrap(): void {
    * - 普通点击：位移小于阈值才触发 tryWalkToMesh。
    */
   const finishPointerInteraction = (event: PointerEvent): void => {
+    if (event.isPrimary === false) return;
+    if (event.type === 'pointercancel' && !dragState?.activatedRotation) {
+      dragState = null;
+      plainPointerDownPos = null;
+      sceneManager.setOrbitTemporarilyPaused(false);
+      return;
+    }
     if (dragState) {
       const currentDrag = dragState;
       dragState = null;
@@ -847,11 +1027,7 @@ function bootstrap(): void {
           if (hitMesh) tryWalkToMesh(hitMesh);
         } else {
           // 拖动松手：若接近某个磁吸目标则安排平滑吸附
-          const az = sceneManager.getOrthoAzimuthDeg();
-          const nearest = findNearestMagneticTarget(az, getMagneticTargets());
-          if (nearest.absDelta <= AZIMUTH_RELEASE_SNAP_DEG) {
-            azimuthSnapTargetDeg = nearest.target;
-          }
+          releaseAxis(vertical);
         }
         return;
       }
@@ -945,12 +1121,30 @@ function bootstrap(): void {
       if (Math.abs(deltaAz) <= maxStepAz || Math.abs(deltaAz) < 0.05) {
         const target = azimuthSnapTargetDeg;
         azimuthSnapTargetDeg = null;
-        applyOrthoAzimuth(target);
+        applyAngle(target);
       } else {
-        applyOrthoAzimuth(currentAz + Math.sign(deltaAz) * maxStepAz);
+        applyAngle(currentAz + Math.sign(deltaAz) * maxStepAz);
       }
     }
 
+    if (pitchSnap !== null) {
+      const current = sceneManager.getElevationDeg();
+      const step = AZIMUTH_SNAP_SPEED_DEG_PER_SEC * deltaSec;
+      const delta = pitchSnap - current;
+      if (Math.abs(delta) <= step) {
+        const target = pitchSnap;
+        pitchSnap = null;
+        applyAngle(target, true);
+      } else {
+        applyAngle(current + Math.sign(delta) * step, true);
+      }
+    }
+    if (builtLevel?.fixtures) {
+      const { beacon, halo } = builtLevel.fixtures;
+      beacon.rotation.y += deltaSec * 1.5;
+      halo.scale.setScalar(1 + 0.1 * Math.sin(performance.now() * 0.004));
+    }
+    updateShift(deltaSec);
     // 3. 接缝发光：每帧推进时间与脉冲衰减
     seamGlowVisualizer.update(deltaSec);
 

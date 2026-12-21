@@ -285,3 +285,26 @@ body,
   display: flex;
   gap: 8px;
 }
+
+#canvas-container canvas { touch-action: none; outline: none; }
+.hud-top-left { max-width: min(40vw, 430px); pointer-events: none; }
+.level-tab { pointer-events: auto; }
+.hud-top-right { max-width: 54vw; }
+.hud-hint { max-width: 100%; white-space: normal; }
+.exp-slider { accent-color: var(--accent); }
+#pitch-panel { background: rgba(242, 253, 249, .92); }
+@media (max-height: 800px), (max-width: 1080px) {
+  .hud-top-right { top: 10px; right: 12px; gap: 4px; }
+  .hud-top-left { top: 10px; left: 12px; }
+  .hud-btn, .hud-exp-panel, .hud-hint { padding: 5px 8px; font-size: 12px; }
+  .hud-btn-group { gap: 4px; }
+  .hud-exp-panel { gap: 5px; }
+  .exp-slider { width: 11vw; }
+}
+
+.hud-btn:disabled, .hud-btn:disabled:hover {
+  cursor: default;
+  opacity: .65;
+  transform: none;
+  box-shadow: none;
+}
