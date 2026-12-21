@@ -1,0 +1,78 @@
+{
+  "id": "level3-corridor",
+  "name": "第 3 关 · 错位回廊",
+  "description": "让两段悬廊在视野中闭合",
+  "hint": "转动蓝桥，拖动画布寻找接缝。按 Tab 切轴，点亮对岸的灯。",
+  "completionText": "两座桥，两种视角。你从门的另一侧回到了起点。",
+  "enableHorizontalOrbit": true,
+  "magneticAzimuths": [
+    63.43494882292201
+  ],
+  "magneticElevations": [
+    41.810314895778596
+  ],
+  "cameraTarget": { "x": 3, "y": 2.25, "z": 3.5 },
+  "orthoFrustumHeight": 13,
+  "start": { "x": -1, "y": 0, "z": 0 },
+  "goal": { "x": -1, "y": 0, "z": 1 },
+  "corridor": {
+    "lamp": { "x": 7, "y": 2, "z": 3 },
+    "outbound": [
+      { "x": 2, "y": 0, "z": 0 },
+      { "x": 5, "y": 2, "z": 1 }
+    ],
+    "inbound": [
+      { "x": 4, "y": 2, "z": 7 },
+      { "x": 2, "y": 0, "z": 4 }
+    ],
+    "returnAzimuth": 18.43494882292201,
+    "returnElevation": 32.311533237423845
+  },
+  "blocks": [
+    { "x": -1, "y": 0, "z": 0, "kind": "start" },
+    { "x": -1, "y": 0, "z": 1, "kind": "goal" },
+    { "x": -1, "y": 0, "z": 2 },
+    { "x": -1, "y": 0, "z": 3 },
+    { "x": -1, "y": 0, "z": 4 },
+    { "x": 0, "y": 0, "z": 4 },
+    { "x": 1, "y": 0, "z": 4 },
+    { "x": 2, "y": 0, "z": 4 },
+    { "x": 7, "y": 2, "z": 1 },
+    { "x": 7, "y": 2, "z": 2 },
+    { "x": 7, "y": 2, "z": 3, "color": "#73b6a9" },
+    { "x": 7, "y": 2, "z": 4 },
+    { "x": 7, "y": 2, "z": 5 },
+    { "x": 7, "y": 2, "z": 6 },
+    { "x": 7, "y": 2, "z": 7 },
+    { "x": 5, "y": 2, "z": 1 },
+    { "x": 6, "y": 2, "z": 1 }
+  ],
+  "mechanisms": [
+    {
+      "id": "bridge",
+      "name": "蓝桥",
+      "pivot": { "x": 1, "y": 0, "z": 0 },
+      "axis": "y",
+      "initialAngleDeg": 0,
+      "blocks": [
+        { "x": 0, "y": 0, "z": -1 },
+        { "x": 0, "y": 0, "z": 0 },
+        { "x": 0, "y": 0, "z": 1 }
+      ],
+      "hideHandle": true
+    },
+    {
+      "id": "return",
+      "name": "金桥",
+      "hideHandle": true,
+      "pivot": { "x": 5, "y": 2, "z": 7 },
+      "axis": "y",
+      "initialAngleDeg": 0,
+      "blocks": [
+        { "x": 0, "y": 0, "z": -1, "color": "#e3ac54" },
+        { "x": 0, "y": 0, "z": 0, "color": "#e3ac54" },
+        { "x": 0, "y": 0, "z": 1, "color": "#e3ac54" }
+      ]
+    }
+  ]
+}

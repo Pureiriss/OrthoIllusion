@@ -103,3 +103,16 @@ export function computeIllusionSeam(
     endDir,
   };
 }
+
+/** 给定同一接缝的两个对应点，求正交相机从目标指向相机的候选角。 */
+export function seamAngles(a: Vec3, b: Vec3) {
+  const sign = b.y < a.y ? -1 : 1;
+  const x = sign * (b.x - a.x);
+  const z = sign * (b.z - a.z);
+  const horizontal = Math.hypot(x, z);
+  if (horizontal < 1e-6) return null;
+  return {
+    azimuth: (Math.atan2(x, z) * 180 / Math.PI + 360) % 360,
+    elevation: Math.atan2(Math.abs(b.y - a.y), horizontal) * 180 / Math.PI,
+  };
+}

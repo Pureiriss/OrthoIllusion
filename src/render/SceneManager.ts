@@ -16,6 +16,7 @@ export class SceneManager {
 
   private container: HTMLElement;
   private mode: CameraMode = 'orthographic';
+  private elevation = ISO_ELEVATION_RAD;
   private orthoAzimuthDeg = DEFAULT_ISO_AZIMUTH_DEG;
   private orthoTarget = new THREE.Vector3(0, 0, 0);
   private orthoFrustumHeight = 11;
@@ -98,6 +99,7 @@ export class SceneManager {
    * 重置正交相机到标准等轴测角度（方位角 45°，俯仰角 35.264°）。
    */
   public resetIsometricCamera(): void {
+    this.elevation = ISO_ELEVATION_RAD;
     this.orthoAzimuthDeg = DEFAULT_ISO_AZIMUTH_DEG;
     this.updateOrthographicPose();
   }
@@ -115,12 +117,21 @@ export class SceneManager {
     return this.orthoAzimuthDeg;
   }
 
+  public getElevationDeg(): number {
+    return THREE.MathUtils.radToDeg(this.elevation);
+  }
+
+  public setElevationDeg(deg: number): void {
+    this.elevation = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(deg, 10, 80));
+    this.updateOrthographicPose();
+  }
+
   private updateOrthographicPose(): void {
     const azimuthRad = THREE.MathUtils.degToRad(this.orthoAzimuthDeg);
-    const cosEl = Math.cos(ISO_ELEVATION_RAD);
+    const cosEl = Math.cos(this.elevation);
 
     const dx = ISO_DISTANCE * cosEl * Math.sin(azimuthRad);
-    const dy = ISO_DISTANCE * Math.sin(ISO_ELEVATION_RAD);
+    const dy = ISO_DISTANCE * Math.sin(this.elevation);
     const dz = ISO_DISTANCE * cosEl * Math.cos(azimuthRad);
 
     this.orthoCamera.position.set(

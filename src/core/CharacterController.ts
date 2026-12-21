@@ -44,6 +44,7 @@ export class CharacterController {
   private segmentProgress = 0;
   private segmentLength = 1;
 
+  public onStep?: (from: string, node: WalkableNode) => void;
   public onArrive?: (node: WalkableNode) => void;
 
   constructor(startNode: WalkableNode, moveSpeed = DEFAULT_MOVE_SPEED) {
@@ -190,7 +191,9 @@ export class CharacterController {
   private finishActiveSegment(): void {
     if (!this.activeStep) return;
     const arrivedNode = this.activeStep.node;
+    const previous = this.currentNodeId;
     this.currentNodeId = arrivedNode.id;
+    this.onStep?.(previous, arrivedNode);
     this.position = { ...arrivedNode.worldPos };
     this.activeStep = null;
     this.activeIllusion = null;

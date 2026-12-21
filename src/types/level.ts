@@ -39,6 +39,7 @@ export interface MechanismDef {
   axis: RotationAxis;
   blocks: BlockDef[];
   initialAngleDeg?: number;
+  hideHandle?: boolean;
 }
 
 /**
@@ -51,6 +52,7 @@ export interface IllusionRuleDef {
   fromNodeId: string;
   toNodeId: string;
   cameraAzimuthDeg?: number;
+  cameraElevationDeg?: number;
 }
 
 /**
@@ -64,6 +66,14 @@ export interface LevelData {
   completionText?: string;
   enableHorizontalOrbit?: boolean;
   magneticAzimuths?: number[];
+  magneticElevations?: number[];
+  corridor?: {
+    lamp: GridCoord;
+    returnAzimuth: number;
+    returnElevation: number;
+    outbound: GridCoord[];
+    inbound: GridCoord[];
+  };
   cameraTarget?: Vec3;
   orthoFrustumHeight?: number;
   start: GridCoord;

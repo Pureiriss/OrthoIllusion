@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Monument Valley — 视觉错位解谜 Demo</title>
+    <title>OrthoIllusion · 错位回廊</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
@@ -49,7 +49,7 @@
         <div class="hud-exp-panel is-hidden" id="exp-orbit-panel">
           <span class="exp-label">方位角：<strong id="azimuth-value">45°</strong></span>
           <input
-            id="azimuth-slider"
+            id="azimuth-slider" aria-label="方位角"
             class="exp-slider"
             type="range"
             min="0"
@@ -57,9 +57,13 @@
             step="any"
             value="45"
           />
-          <button id="btn-reset-azimuth" class="hud-mini-btn" type="button">复位 45°</button>
+          <button id="btn-reset-azimuth" class="hud-mini-btn" type="button">复位视角</button>
         </div>
 
+        <div class="hud-exp-panel is-hidden" id="pitch-panel">
+          <span class="exp-label">俯仰角 <strong id="pitch-value"></strong></span>
+          <input id="pitch-slider" aria-label="俯仰角" class="exp-slider" type="range" min="10" max="80" step="any" />
+        </div>
         <div class="hud-hint" id="camera-hint">当前：正交等轴测视角（方位 45° / 俯仰 35.264°）</div>
       </div>
 
