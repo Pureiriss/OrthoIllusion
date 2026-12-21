@@ -128,6 +128,41 @@ interface MechanismAnimState {
   snapTargetRad: number | null;
 }
 
+/** 机关拖拽时，使用 3D 平面极角追踪所需的最小杠杆半径（世界单位） */
+const MIN_PLANE_DRAG_RADIUS = 0.35;
+/** 拖动经过转轴正上方时的最小半径保护阈值，避免角度突变 */
+const MIN_ACTIVE_PLANE_RADIUS = 0.2;
+/** 射线与旋转平面法线的最小点积阈值，近似侧视时退回水平拖拽 */
+const MIN_PLANE_NORMAL_DOT = 0.15;
+
+/** 返回机关旋转轴对应的世界空间单位向量 */
+function getAxisVector(axis: 'x' | 'y' | 'z'): THREE.Vector3 {
+  if (axis === 'x') return new THREE.Vector3(1, 0, 0);
+  if (axis === 'z') return new THREE.Vector3(0, 0, 1);
+  return new THREE.Vector3(0, 1, 0);
+}
+
+/** 将向量投影到与 axis 垂直的平面上（原地修改 out） */
+function projectPerpToAxis(
+  v: THREE.Vector3,
+  axis: THREE.Vector3,
+  out: THREE.Vector3
+): THREE.Vector3 {
+  const parallel = v.dot(axis);
+  return out.copy(v).addScaledVector(axis, -parallel);
+}
+
+/** 计算从 v0 到 v1 绕单位轴 axis 的右手定则有符号夹角（弧度） */
+function signedAngleAroundAxis(
+  v0: THREE.Vector3,
+  v1: THREE.Vector3,
+  axis: THREE.Vector3,
+  scratchCross: THREE.Vector3
+): number {
+  scratchCross.crossVectors(v0, v1);
+  return Math.atan2(scratchCross.dot(axis), v0.dot(v1));
+}
+
 /** 统一的指针拖拽状态：机关旋转或水平单轴视角旋转二选一 */
 interface DragState {
   kind: 'mechanism' | 'ortho-azimuth';
@@ -144,6 +179,16 @@ interface DragState {
   isHandleHit: boolean;
   /** 是否已超过拖拽阈值并真正开始旋转 */
   activatedRotation: boolean;
+  /** 机关拖拽模式：plane 为绕 pivot 平面跟随指针，linear 为把手/轴心水平拖拽 */
+  mechDragMode?: 'plane' | 'linear';
+  /** 机关旋转轴（单位向量） */
+  mechAxisVec?: THREE.Vector3;
+  /** 穿过按下点的旋转平面（plane 模式使用） */
+  mechPlane?: THREE.Plane;
+  /** 旋转中心（世界坐标） */
+  mechPivot?: THREE.Vector3;
+  /** 上一次指针在旋转平面上相对 pivot 的径向向量 */
+  lastPlaneVec?: THREE.Vector3;
 }
 
 /** 获取必需 DOM 元素；缺失时立即抛错，避免后续空引用 */
@@ -793,21 +838,39 @@ function bootstrap(): void {
   // ===== 射线检测与点击行走 =====
   const raycaster = new THREE.Raycaster();
   const ndcPointer = new THREE.Vector2();
+  const scratchHit = new THREE.Vector3();
+  const scratchRadial = new THREE.Vector3();
+  const scratchCross = new THREE.Vector3();
+  const scratchCamUp = new THREE.Vector3();
   const domElem = sceneManager.renderer.domElement;
   domElem.tabIndex = 0;
   domElem.setAttribute('aria-label', '关卡画布，Tab切轴，空格复位，Esc退出');
+
+  /** 根据客户端坐标更新 raycaster（使用当前活动相机） */
+  const setRayFromClient = (clientX: number, clientY: number): void => {
+    const rect = domElem.getBoundingClientRect();
+    ndcPointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    ndcPointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(ndcPointer, sceneManager.getActiveCamera());
+  };
+
+  /** 返回最近的射线命中记录（含 Mesh 与世界坐标命中点） */
+  const pickHit = (
+    clientX: number,
+    clientY: number
+  ): THREE.Intersection | null => {
+    setRayFromClient(clientX, clientY);
+    const hits = raycaster.intersectObjects(pickableMeshes, false);
+    return hits.length > 0 ? hits[0] : null;
+  };
 
   /**
    * 将客户端坐标转成 NDC，用当前活动相机对可拾取网格求交，返回最近的 Mesh。
    * 透视/正交相机分别由 sceneManager.getActiveCamera() 提供。
    */
   const pickMesh = (clientX: number, clientY: number): THREE.Mesh | null => {
-    const rect = domElem.getBoundingClientRect();
-    ndcPointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
-    ndcPointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
-    raycaster.setFromCamera(ndcPointer, sceneManager.getActiveCamera());
-    const hits = raycaster.intersectObjects(pickableMeshes, false);
-    return hits.length > 0 ? (hits[0].object as THREE.Mesh) : null;
+    const hit = pickHit(clientX, clientY);
+    return hit ? (hit.object as THREE.Mesh) : null;
   };
 
   /**
@@ -879,22 +942,63 @@ function bootstrap(): void {
     if (corridor) domElem.focus();
     domElem.setPointerCapture(event.pointerId);
 
-    const hitMesh = pickMesh(event.clientX, event.clientY);
+    const hit = pickHit(event.clientX, event.clientY);
+    const hitMesh = hit ? (hit.object as THREE.Mesh) : null;
     const mechanismId = hitMesh?.userData.mechanismId as string | undefined;
 
     if (corridor && mechanismId && mechanismId !== corridor.activeBridge) {
       updateStatusBanner(corridor.lit ? '蓝桥已收起，请操作金桥' : '先点亮高台上的金灯');
       return;
     }
-    if (hitMesh && mechanismId) {
+    if (hit && hitMesh && mechanismId) {
+      const state = mechStates.get(mechanismId);
+      const isHandleHit = Boolean(hitMesh.userData.isHandle);
+      const axisVec = state ? getAxisVector(state.built.def.axis) : undefined;
+      const pivotVec = state
+        ? new THREE.Vector3(
+            state.built.group.position.x,
+            state.built.group.position.y,
+            state.built.group.position.z
+          )
+        : undefined;
+
+      let mechDragMode: 'plane' | 'linear' = 'linear';
+      let mechPlane: THREE.Plane | undefined;
+      let lastPlaneVec: THREE.Vector3 | undefined;
+
+      if (state && axisVec && pivotVec && !isHandleHit) {
+        const radial = projectPerpToAxis(
+          hit.point.clone().sub(pivotVec),
+          axisVec,
+          new THREE.Vector3()
+        );
+        const normalDot = Math.abs(raycaster.ray.direction.dot(axisVec));
+        if (
+          radial.length() >= MIN_PLANE_DRAG_RADIUS &&
+          normalDot >= MIN_PLANE_NORMAL_DOT
+        ) {
+          mechDragMode = 'plane';
+          mechPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(
+            axisVec,
+            hit.point
+          );
+          lastPlaneVec = radial;
+        }
+      }
+
       dragState = {
         kind: 'mechanism',
         mechanismId,
         startX: event.clientX,
         startY: event.clientY,
         lastX: event.clientX,
-        isHandleHit: Boolean(hitMesh.userData.isHandle),
+        isHandleHit,
         activatedRotation: false,
+        mechDragMode,
+        mechAxisVec: axisVec,
+        mechPlane,
+        mechPivot: pivotVec,
+        lastPlaneVec,
       };
       sceneManager.setOrbitTemporarilyPaused(true);
       return;
@@ -975,9 +1079,50 @@ function bootstrap(): void {
       }
 
       if (dragState.activatedRotation) {
-        const dx = event.clientX - dragState.lastX;
-        state.currentAngleRad += dx * DRAG_RAD_PER_PIXEL;
-        state.built.group.rotation[state.built.def.axis] = state.currentAngleRad;
+        if (
+          dragState.mechDragMode === 'plane' &&
+          dragState.mechPlane &&
+          dragState.mechPivot &&
+          dragState.mechAxisVec &&
+          dragState.lastPlaneVec
+        ) {
+          setRayFromClient(event.clientX, event.clientY);
+          const intersected = raycaster.ray.intersectPlane(
+            dragState.mechPlane,
+            scratchHit
+          );
+          if (intersected) {
+            projectPerpToAxis(
+              scratchHit.sub(dragState.mechPivot),
+              dragState.mechAxisVec,
+              scratchRadial
+            );
+            if (scratchRadial.length() >= MIN_ACTIVE_PLANE_RADIUS) {
+              const deltaRad = signedAngleAroundAxis(
+                dragState.lastPlaneVec,
+                scratchRadial,
+                dragState.mechAxisVec,
+                scratchCross
+              );
+              state.currentAngleRad += deltaRad;
+              state.built.group.rotation[state.built.def.axis] =
+                state.currentAngleRad;
+              dragState.lastPlaneVec.copy(scratchRadial);
+            }
+          }
+        } else {
+          // 抓取轮轴把手或转轴附近时退回水平拖拽，并按相机上方向校正符号
+          const dx = event.clientX - dragState.lastX;
+          let sign = 1;
+          if (dragState.mechAxisVec) {
+            const cam = sceneManager.getActiveCamera();
+            scratchCamUp.set(0, 1, 0).applyQuaternion(cam.quaternion);
+            sign = scratchCamUp.dot(dragState.mechAxisVec) >= 0 ? 1 : -1;
+          }
+          state.currentAngleRad += dx * DRAG_RAD_PER_PIXEL * sign;
+          state.built.group.rotation[state.built.def.axis] =
+            state.currentAngleRad;
+        }
         domElem.style.cursor = 'grabbing';
       }
 
