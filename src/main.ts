@@ -36,6 +36,8 @@ const ORBIT_DEG_PER_PIXEL = 0.28;
 const SNAP_SPEED_RAD_PER_SEC = 10;
 /** 标准等轴测方位角目标（度） */
 const ISO_AZIMUTH_TARGET_DEG = 45;
+/** 标准等轴测俯仰角目标（度）= arctan(1/√2) ≈ 35.264° */
+const ISO_ELEVATION_TARGET_DEG = THREE.MathUtils.radToDeg(Math.atan(1 / Math.SQRT2));
 /** 方位角磁吸三段参数：小于 2.2° 直接吸附，2.2°~4.0° 阻尼过渡，松手 5.5° 内归位 */
 const AZIMUTH_DRAG_MAGNET_DEG = 2.2;
 const AZIMUTH_SHOULDER_DEG = 4.0;
@@ -173,8 +175,10 @@ interface DragState {
   /** 上一次 move 的 X，用于计算增量 */
   lastX: number;
   lastY?: number;
-  /** 当前旋转轴未经磁吸的角度（度） */
-  rawAngle?: number;
+  /** 当前拖拽中未经磁吸的方位角（度） */
+  rawAzimuthDeg?: number;
+  /** 当前拖拽中未经磁吸的俯仰角（度） */
+  rawElevationDeg?: number;
   /** 是否命中机关轮轴把手：未拖动时抬起等同于 +90° 按钮 */
   isHandleHit: boolean;
   /** 是否已超过拖拽阈值并真正开始旋转 */
@@ -263,7 +267,7 @@ function bootstrap(): void {
   const mechStates = new Map<string, MechanismAnimState>();
 
   let corridor: Corridor | null = null;
-  let vertical = false;
+  let orbitAxis: 'both' | 'horizontal' | 'vertical' = 'both';
   let pitchSnap: number | null = null;
   let hasReachedGoal = false;
   /** 水平单轴旋转实验是否开启（第 2 关默认开启，也可手动切换） */
@@ -293,13 +297,14 @@ function bootstrap(): void {
         corridor.inbound ? '沿金桥返回门后' :
         corridor.outbound ? '点击金色灯座，点亮高台' :
         Math.abs(az) > 0.05 ? (az > 0 ? '横向向左拖，增大方位角' : '横向向右拖，减小方位角') :
-        Math.abs(pitch) > 0.05 ? (pitch > 0 ? '纵向向上拖，抬高视角' : '纵向向下拖，降低视角') :
+        Math.abs(pitch) > 0.05 ? (pitch > 0 ? '纵向向下拖，抬高视角' : '纵向向上拖，降低视角') :
         '检查桥头与平台是否对齐';
       return;
     }
     if (experimentalOrbitEnabled) {
       const az = sceneManager.getOrthoAzimuthDeg().toFixed(1);
-      cameraHint.textContent = `当前：水平单轴正交实验（方位 ${az}° / 俯仰 35.264° · 拖动空白处或滑块旋转）`;
+      const el = sceneManager.getElevationDeg().toFixed(1);
+      cameraHint.textContent = `当前：双轴正交实验（方位 ${az}° / 俯仰 ${el}° · 拖动空白处或滑块旋转）`;
     } else {
       cameraHint.textContent = '当前：正交等轴测视角（方位 45° / 俯仰 35.264°）';
     }
@@ -337,18 +342,33 @@ function bootstrap(): void {
       ? currentLevel.magneticAzimuths
       : [ISO_AZIMUTH_TARGET_DEG];
 
+  const getOrbitCursor = (): string =>
+    orbitAxis === 'vertical'
+      ? 'ns-resize'
+      : orbitAxis === 'horizontal'
+        ? 'ew-resize'
+        : 'move';
+
   /**
-   * 同步实验水平旋转 HUD：
-   * 开关文案/状态点、面板显隐、滑块位置、方位角数值及“已磁吸”标记。
+   * 同步实验旋转 HUD：
+   * 开关文案/状态点、方位/俯仰面板显隐、滑块位置、角度数值及“已磁吸”标记。
    */
   const syncExpOrbitHud = (): void => {
     expOrbitLabel.textContent = experimentalOrbitEnabled
-      ? '水平单轴旋转视角 (实验)：开'
-      : '水平单轴旋转视角 (实验)：关';
+      ? '双轴旋转视角 (实验)：开'
+      : '双轴旋转视角 (实验)：关';
     const perspective = sceneManager.getCameraMode() === 'perspective';
     toggleExpOrbitBtn.disabled = !!corridor && perspective;
-    if (corridor) expOrbitLabel.textContent = (vertical ? '纵向 ↕' : '横向 ↔') + ' · 切换旋转轴 (Tab)';
-    pitchPanel.classList.toggle('is-hidden', !corridor || perspective);
+    if (corridor) {
+      const axisLabel =
+        orbitAxis === 'both'
+          ? '双轴 ✛'
+          : orbitAxis === 'vertical'
+            ? '纵向 ↕'
+            : '横向 ↔';
+      expOrbitLabel.textContent = `${axisLabel} · 切换旋转轴 (Tab)`;
+    }
+    pitchPanel.classList.toggle('is-hidden', !experimentalOrbitEnabled || perspective);
     const pitch = sceneManager.getElevationDeg();
     pitchSlider.value = String(pitch);
     const snapped = targets(true).some(t => Math.abs(t - pitch) < 0.05);
@@ -522,7 +542,7 @@ function bootstrap(): void {
     if (!corridor) return;
     foldStart = mechStates.get('bridge')!.currentAngleRad;
     graphManager.setMechanismState('bridge', 0, false);
-    vertical = false;
+    orbitAxis = 'both';
     targetRing.visible = false;
     levelHint.textContent = '来路已断。金桥升起后，转动它接上高台，再从新的方向找回门后的路。';
     rebuildMechanismButtons();
@@ -573,7 +593,7 @@ function bootstrap(): void {
     currentLevelIndex = index;
     currentLevel = LEVELS[index];
     corridor = currentLevel.corridor ? new Corridor(currentLevel.corridor) : null;
-    vertical = false;
+    orbitAxis = 'both';
     pitchSnap = null;
     toggleDetectorBtn.disabled = !!corridor;
     toggleDetectorBtn.title = corridor ? '错位回廊使用实时投影判定' : '';
@@ -740,12 +760,12 @@ function bootstrap(): void {
     pitchSnap !== null || azimuthSnapTargetDeg !== null;
 
   /**
-   * 应用正交方位角或俯仰角并联动全部依赖：
+   * 一次更新正交方位角与/或俯仰角并联动全部依赖：
    * 相机位姿 -> 角色接缝视线 -> HUD -> 错位边与发光重新判定。
    */
-  const applyAngle = (deg: number, pitch = false): void => {
-    if (pitch) sceneManager.setElevationDeg(deg);
-    else sceneManager.setOrthoAzimuthDeg(deg);
+  const applyAngles = (azDeg?: number, elDeg?: number): void => {
+    if (azDeg !== undefined) sceneManager.setOrthoAzimuthDeg(azDeg);
+    if (elDeg !== undefined) sceneManager.setElevationDeg(elDeg);
     characterController?.setViewDirection(
       sceneManager.getOrthographicViewDirection()
     );
@@ -753,23 +773,38 @@ function bootstrap(): void {
     refreshGraphAndIllusions();
   };
 
+  const applyAngle = (deg: number, pitch = false): void => {
+    if (pitch) applyAngles(undefined, deg);
+    else applyAngles(deg, undefined);
+  };
+
   // ===== 右上角按钮 / 滑块 / 键盘事件绑定 =====
-  // 开启实验开关时强制正交相机并切到投影判定；关闭时复位等轴测视角
+  // 第 3 关循环切换拖拽轴锁（双轴 / 横向 / 纵向）；其余关卡开关实验双轴旋转视角
   toggleExpOrbitBtn.addEventListener('click', () => {
     if (busy()) return;
     if (corridor) {
-      if (sceneManager.getCameraMode() === 'orthographic') vertical = !vertical;
+      if (sceneManager.getCameraMode() === 'orthographic') {
+        orbitAxis =
+          orbitAxis === 'both'
+            ? 'horizontal'
+            : orbitAxis === 'horizontal'
+              ? 'vertical'
+              : 'both';
+      }
       syncExpOrbitHud();
       domElem.focus();
       return;
     }
     experimentalOrbitEnabled = !experimentalOrbitEnabled;
     if (experimentalOrbitEnabled) {
+      orbitAxis = 'both';
       sceneManager.setCameraMode('orthographic');
       syncCameraHud('orthographic');
       illusionDetector.setMode('projection');
       syncDetectorHud('projection');
     } else {
+      pitchSnap = azimuthSnapTargetDeg = null;
+      orbitAxis = 'both';
       sceneManager.resetIsometricCamera();
       characterController?.setViewDirection(
         sceneManager.getOrthographicViewDirection()
@@ -779,9 +814,14 @@ function bootstrap(): void {
     refreshGraphAndIllusions();
   });
 
-  const targets = (pitch: boolean) => pitch
-    ? (corridor?.lit ? [corridor.returnElevation] : currentLevel.magneticElevations ?? [])
-    : getMagneticTargets();
+  const targets = (pitch: boolean) =>
+    pitch
+      ? corridor?.lit
+        ? [corridor.returnElevation]
+        : currentLevel.magneticElevations && currentLevel.magneticElevations.length > 0
+          ? currentLevel.magneticElevations
+          : [ISO_ELEVATION_TARGET_DEG]
+      : getMagneticTargets();
 
   const releaseAxis = (pitch: boolean) => {
     const angle = pitch ? sceneManager.getElevationDeg() : sceneManager.getOrthoAzimuthDeg();
@@ -811,10 +851,10 @@ function bootstrap(): void {
   resetAzimuthBtn.addEventListener('click', () => {
     if (corridor?.shifting || characterController?.isMoving() || dragState) return;
     pitchSnap = azimuthSnapTargetDeg = null;
-    vertical = false;
+    orbitAxis = 'both';
     sceneManager.resetIsometricCamera();
-    applyAngle(ISO_AZIMUTH_TARGET_DEG);
-    domElem.focus();
+    applyAngles(ISO_AZIMUTH_TARGET_DEG, ISO_ELEVATION_TARGET_DEG);
+    if (corridor) domElem.focus();
   });
 
   // 全局快捷键：D 切换调试视图，R 重置当前关卡；带修饰键的组合不拦截
@@ -1009,13 +1049,15 @@ function bootstrap(): void {
       sceneManager.getCameraMode() === 'orthographic'
     ) {
       azimuthSnapTargetDeg = null;
+      pitchSnap = null;
       dragState = {
         kind: 'ortho-azimuth',
         startX: event.clientX,
         startY: event.clientY,
         lastX: event.clientX,
         lastY: event.clientY,
-        rawAngle: vertical ? sceneManager.getElevationDeg() : sceneManager.getOrthoAzimuthDeg(),
+        rawAzimuthDeg: sceneManager.getOrthoAzimuthDeg(),
+        rawElevationDeg: sceneManager.getElevationDeg(),
         isHandleHit: false,
         activatedRotation: false,
       };
@@ -1037,20 +1079,41 @@ function bootstrap(): void {
         event.clientY - dragState.startY
       );
 
-      // 水平单轴视角拖拽：向左拖动使方位角增大，并实时施加磁吸阻尼
+      // 正交视角拖拽：支持横向方位角与纵向俯仰角同步调节（可按轴锁过滤），并实时施加磁吸阻尼
       if (dragState.kind === 'ortho-azimuth') {
         if (!dragState.activatedRotation && totalDist >= CLICK_DRAG_THRESHOLD_PX) {
           dragState.activatedRotation = true;
         }
         if (dragState.activatedRotation) {
-          const delta = vertical ? dragState.lastY! - event.clientY : dragState.lastX - event.clientX;
-          const previous = dragState.rawAngle ?? (vertical
-            ? sceneManager.getElevationDeg() : sceneManager.getOrthoAzimuthDeg());
-          const raw = previous + delta * ORBIT_DEG_PER_PIXEL;
-          const angle = vertical ? Math.max(10, Math.min(80, raw)) : raw;
-          dragState.rawAngle = angle;
-          applyAngle(applyAzimuthMagneticDetent(angle, targets(vertical)), vertical);
-          domElem.style.cursor = vertical ? 'ns-resize' : 'ew-resize';
+          const allowAz = orbitAxis !== 'vertical';
+          const allowEl = orbitAxis !== 'horizontal';
+          const dx = dragState.lastX - event.clientX;
+          const dy = event.clientY - (dragState.lastY ?? event.clientY);
+
+          let nextAz: number | undefined;
+          let nextEl: number | undefined;
+          if (allowAz) {
+            const rawAz =
+              (dragState.rawAzimuthDeg ?? sceneManager.getOrthoAzimuthDeg()) +
+              dx * ORBIT_DEG_PER_PIXEL;
+            dragState.rawAzimuthDeg = rawAz;
+            nextAz = applyAzimuthMagneticDetent(rawAz, targets(false));
+          }
+          if (allowEl) {
+            const rawEl = Math.max(
+              10,
+              Math.min(
+                80,
+                (dragState.rawElevationDeg ?? sceneManager.getElevationDeg()) +
+                  dy * ORBIT_DEG_PER_PIXEL
+              )
+            );
+            dragState.rawElevationDeg = rawEl;
+            nextEl = applyAzimuthMagneticDetent(rawEl, targets(true));
+          }
+
+          applyAngles(nextAz, nextEl);
+          domElem.style.cursor = getOrbitCursor();
         }
         dragState.lastX = event.clientX;
         dragState.lastY = event.clientY;
@@ -1139,7 +1202,7 @@ function bootstrap(): void {
       experimentalOrbitEnabled &&
       sceneManager.getCameraMode() === 'orthographic'
     ) {
-      domElem.style.cursor = vertical ? 'ns-resize' : 'ew-resize';
+      domElem.style.cursor = getOrbitCursor();
     } else {
       domElem.style.cursor = 'default';
     }
@@ -1172,7 +1235,8 @@ function bootstrap(): void {
           if (hitMesh) tryWalkToMesh(hitMesh);
         } else {
           // 拖动松手：若接近某个磁吸目标则安排平滑吸附
-          releaseAxis(vertical);
+          if (orbitAxis !== 'vertical') releaseAxis(false);
+          if (orbitAxis !== 'horizontal') releaseAxis(true);
         }
         return;
       }
